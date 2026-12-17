@@ -48,24 +48,24 @@ if uploaded_files:
         
         extracted_students = []
         
-        # 1. READ PDFs AND EXTRACT SEAT NOS & SIDs
-        with st.spinner("Extracting Data from PDFs..."):
-            for file in uploaded_files:
-                pdf_reader = PyPDF2.PdfReader(file)
-                full_text = ""
-                for page in pdf_reader.pages:
-                    full_text += page.extract_text() + " "
-                
-                # Dynamic Course Name Detection from Filename
+                # Dynamic Course / Branch / Stream Name Detection from Filename + PDF Header
                 f_low = file.name.lower()
-                course = "Department"
-                
-                if "botany" in f_low: course = "Botany"
-                elif "zoology" in f_low: course = "Zoology"
-                elif "microbiology" in f_low: course = "Microbiology"
-                elif "chemistry" in f_low: course = "Chemistry"
-                elif "physics" in f_low: course = "Physics"
-                elif "math" in f_low: course = "Mathematics"
+                header_sample = full_text[:1200].lower()
+                combined_hint = f"{f_low} {header_sample}"
+                course = "General"
+
+                if "inorganic" in combined_hint: course = "Inorganic"
+                elif "organic" in combined_hint: course = "Organic"
+                elif "analytical" in combined_hint: course = "Analytical"
+                elif "physical" in combined_hint: course = "Physical"
+                elif "biochemistry" in combined_hint: course = "Biochemistry"
+                elif "microbiology" in combined_hint: course = "Microbiology"
+                elif "biotechnology" in combined_hint: course = "Biotechnology"
+                elif "botany" in combined_hint: course = "Botany"
+                elif "zoology" in combined_hint: course = "Zoology"
+                elif "chemistry" in combined_hint: course = "Chemistry"
+                elif "physics" in combined_hint: course = "Physics"
+                elif "math" in combined_hint: course = "Mathematics"
                 elif "b.com" in f_low: course = "B.Com"
                 elif "b.a" in f_low: course = "B.A"
                 elif "b.sc" in f_low: course = "B.Sc"
@@ -348,62 +348,51 @@ if uploaded_files:
         
         # Prepare Overall CSV
         display_df = df[["Rank", "Course", "Seat No", "Name", "SGPA Str", "Marks", "Percentage Str", "Status"]].copy()
-        display_df.columns = ["Rank", "Department", "Seat Number", "Student Name", "SGPA", "Marks", "Percentage", "Result Status"]
+        display_df.columns = ["Rank", "Stream/Branch", "Seat Number", "Student Name", "SGPA", "Marks", "Percentage", "Result Status"]
         csv_b64 = base64.b64encode(display_df.to_csv(index=False).encode('utf-8')).decode('utf-8')
         
-        # Collect unique subjects across all students
-        subject_map = {}
-        for _, row in df.iterrows():
-            subs = row.get("Subjects", [])
-            if isinstance(subs, list):
-                for s in subs:
-                    key = s["short"]
-                    if key not in subject_map:
-                        subject_map[key] = {
-                            "key": key,
-                            "code": s["code"],
-                            "type": s["type"],
-                            "name": s["name"],
-                            "rows": []
-                        }
-                    subject_map[key]["rows"].append({
-                        "seat": str(row["Seat No"]),
-                        "name": str(row["Name"]),
-                        "dept": str(row["Course"]),
-                        "marks": s["marks"],
-                        "obtained": s["obtained"],
-                        "max": s["max"],
-                        "pct": s["pct"],
-                        "grade": s["grade"],
-                        "gp": s["gp"],
-                        "cp": s["cp"],
-                        "status": str(row["Status"]).upper()
-                    })
-
-        # Sort every subject's students by highest marks/percentage
-        subject_list = []
-        for k, sdata in subject_map.items():
-            sdata["rows"].sort(key=lambda x: (x["pct"], x["obtained"]), reverse=True)
-            for i, r in enumerate(sdata["rows"], 1):
-                r["rank"] = i
-            subject_list.append(sdata)
-
-        # Prepare full JSON payload for interactive tabs + Vector PDF
+        # Prepare full JSON payload for Combined + Stream/Branch-wise tabs
         overall_payload = []
+        stream_map = {}
+
         for _, row in df.iterrows():
-            overall_payload.append({
+            entry = {
                 "rank": int(row["Rank"]),
                 "status": str(row["Status"]).upper(),
                 "dept": str(row["Course"]),
                 "seat": str(row["Seat No"]),
                 "name": str(row["Name"]),
                 "sgpa": str(row["SGPA Str"]),
+                "sgpa_num": float(row["SGPA"]),
+                "perc_num": float(row["Percentage"]),
                 "marks": str(row["Marks"]),
                 "perc": str(row["Percentage Str"]),
                 "subjects": row["Subjects"] if isinstance(row["Subjects"], list) else []
+            }
+            overall_payload.append(entry)
+
+            stream_name = entry["dept"]
+            if stream_name not in stream_map:
+                stream_map[stream_name] = []
+            stream_map[stream_name].append(dict(entry))
+
+        # Sort and assign independent branch ranks
+        streams_list = []
+        for s_name, rows in stream_map.items():
+            rows.sort(key=lambda x: (x["sgpa_num"], x["perc_num"]), reverse=True)
+            for i, r in enumerate(rows, 1):
+                r["branch_rank"] = i
+            valid_s = [r["sgpa_num"] for r in rows if r["sgpa_num"] >= 0]
+            streams_list.append({
+                "name": s_name,
+                "count": len(rows),
+                "passed": sum(1 for r in rows if "PASS" in r["status"]),
+                "top_sgpa": f"{max(valid_s):.2f}" if valid_s else "N/A",
+                "avg_sgpa": f"{(sum(valid_s)/len(valid_s)):.2f}" if valid_s else "N/A",
+                "rows": rows
             })
 
-        # Quick Summary KPIs
+        # Quick Summary KPIs (Combined)
         total_stu = len(overall_payload)
         passed_stu = sum(1 for r in overall_payload if "PASS" in r["status"])
         valid_sgpas = [float(r["sgpa"]) for r in overall_payload if r["sgpa"] not in ["N/A", ""]]
@@ -411,14 +400,14 @@ if uploaded_files:
         avg_sgpa = f"{(sum(valid_sgpas)/len(valid_sgpas)):.2f}" if valid_sgpas else "N/A"
 
         overall_json = json.dumps(overall_payload)
-        subjects_json = json.dumps(subject_list)
+        streams_json = json.dumps(streams_list)
 
         html_template = f"""<!DOCTYPE html>
         <html lang="en">
         <head>
             <meta charset="UTF-8">
             <meta name="viewport" content="width=device-width, initial-scale=1.0">
-            <title>MKBU NEP Merit System</title>
+            <title>MKBU Stream-Wise Merit System</title>
             <script src="https://cdn.tailwindcss.com"></script>
             <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@500;700&display=swap" rel="stylesheet">
             <link href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css" rel="stylesheet">
@@ -466,7 +455,7 @@ if uploaded_files:
             <div class="max-w-6xl mx-auto relative bg-white border border-slate-200 rounded-2xl overflow-hidden shadow-sm">
                 
                 <!-- SUBTLE WATERMARK LAYER -->
-                <div style="position:absolute;inset:0;pointer-events:none;z-index:40;background-image:url(&quot;data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='420' height='420'%3E%3Ctext x='210' y='210' transform='rotate(-38,210,210)' text-anchor='middle' dominant-baseline='middle' font-size='32' font-family='Inter,sans-serif' font-weight='800' letter-spacing='3' fill='rgba(15,23,42,0.045)'%3EATOM ACADEMY%3C/text%3E%3C/svg%3E&quot;);background-repeat:repeat;"></div>
+                <div style="position:absolute;inset:0;pointer-events:none;z-index:20;background-image:url(&quot;data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='420' height='420'%3E%3Ctext x='210' y='210' transform='rotate(-38,210,210)' text-anchor='middle' dominant-baseline='middle' font-size='32' font-family='Inter,sans-serif' font-weight='800' letter-spacing='3' fill='rgba(15,23,42,0.045)'%3EATOM ACADEMY%3C/text%3E%3C/svg%3E&quot;);background-repeat:repeat;"></div>
 
                 <div class="relative z-10 p-4 sm:p-6">
                     <!-- UNSLOP EDITORIAL HEADER -->
@@ -474,10 +463,10 @@ if uploaded_files:
                         <div>
                             <div class="inline-flex items-center gap-2 text-[11px] font-semibold uppercase tracking-[0.14em] text-slate-500 mb-1.5">
                                 <span class="w-1.5 h-1.5 rounded-full bg-emerald-500"></span>
-                                MKBU &middot; NEP SGPA Merit Report
+                                MKBU &middot; Branch &amp; Stream Merit System
                             </div>
                             <h1 class="text-xl sm:text-3xl font-extrabold tracking-tight text-slate-900">Final Merit Dashboard</h1>
-                            <p class="text-xs sm:text-sm text-slate-500 mt-1">Ranked by SGPA &amp; Total Percentage with Subject-Wise Breakdown</p>
+                            <p class="text-xs sm:text-sm text-slate-500 mt-1">Stream-wise rankings with instant marksheet preview &amp; combined merit list</p>
                         </div>
                         <div class="text-left sm:text-right shrink-0">
                             <div class="text-[10px] font-semibold uppercase tracking-[0.14em] text-slate-400">Published By</div>
@@ -485,27 +474,27 @@ if uploaded_files:
                         </div>
                     </div>
 
-                    <!-- KPI STRIP -->
-                    <div class="grid grid-cols-2 sm:grid-cols-4 gap-3 mb-5">
+                    <!-- DYNAMIC KPI STRIP -->
+                    <div class="grid grid-cols-2 sm:grid-cols-4 gap-3 mb-5" id="kpiStrip">
                         <div class="border border-slate-200 rounded-xl p-3 bg-slate-50/70">
                             <div class="text-[10px] font-semibold uppercase tracking-wider text-slate-500">Students</div>
-                            <div class="text-lg sm:text-2xl font-extrabold text-slate-900 font-mono-num mt-0.5">{total_stu}</div>
+                            <div class="text-lg sm:text-2xl font-extrabold text-slate-900 font-mono-num mt-0.5" id="kpiTotal">{total_stu}</div>
                         </div>
                         <div class="border border-slate-200 rounded-xl p-3 bg-slate-50/70">
                             <div class="text-[10px] font-semibold uppercase tracking-wider text-slate-500">Passed</div>
-                            <div class="text-lg sm:text-2xl font-extrabold text-emerald-700 font-mono-num mt-0.5">{passed_stu}</div>
+                            <div class="text-lg sm:text-2xl font-extrabold text-emerald-700 font-mono-num mt-0.5" id="kpiPassed">{passed_stu}</div>
                         </div>
                         <div class="border border-slate-200 rounded-xl p-3 bg-slate-50/70">
                             <div class="text-[10px] font-semibold uppercase tracking-wider text-slate-500">Top SGPA</div>
-                            <div class="text-lg sm:text-2xl font-extrabold text-blue-700 font-mono-num mt-0.5">{top_sgpa}</div>
+                            <div class="text-lg sm:text-2xl font-extrabold text-blue-700 font-mono-num mt-0.5" id="kpiTop">{top_sgpa}</div>
                         </div>
                         <div class="border border-slate-200 rounded-xl p-3 bg-slate-50/70">
                             <div class="text-[10px] font-semibold uppercase tracking-wider text-slate-500">Avg SGPA</div>
-                            <div class="text-lg sm:text-2xl font-extrabold text-slate-900 font-mono-num mt-0.5">{avg_sgpa}</div>
+                            <div class="text-lg sm:text-2xl font-extrabold text-slate-900 font-mono-num mt-0.5" id="kpiAvg">{avg_sgpa}</div>
                         </div>
                     </div>
 
-                    <!-- TAB BAR (SUBJECT-WISE + INDIVIDUAL + OVERALL) -->
+                    <!-- TAB BAR (BRANCH-WISE TABS + COMBINED TAB AT THE END) -->
                     <div class="flex items-center gap-2 overflow-x-auto no-scrollbar pb-2 mb-4" id="tabBar"></div>
 
                     <!-- SEARCH & ACTION BAR -->
@@ -537,27 +526,73 @@ if uploaded_files:
                 </div>
             </div>
 
+            <!-- MARKSHEET MODAL (VIEW BUTTON) -->
+            <div id="marksheetModal" class="hidden fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-3 sm:p-6" onclick="if(event.target.id==='marksheetModal') closeMarksheet()">
+                <div class="bg-white border border-slate-200 rounded-2xl shadow-2xl w-full max-w-3xl max-h-[88vh] flex flex-col overflow-hidden">
+                    <div class="p-4 sm:p-5 bg-slate-50 border-b border-slate-200 flex items-start justify-between gap-3">
+                        <div>
+                            <div class="text-[10px] font-bold uppercase tracking-widest text-blue-700" id="msDept">BRANCH</div>
+                            <h2 class="text-base sm:text-lg font-extrabold text-slate-900 mt-0.5" id="msName">Student Name</h2>
+                            <div class="text-[11px] font-mono-num text-slate-500 mt-0.5" id="msMeta">Seat: - | Rank: -</div>
+                        </div>
+                        <button onclick="closeMarksheet()" class="w-8 h-8 rounded-lg border border-slate-200 bg-white hover:bg-slate-100 text-slate-500 hover:text-slate-900 flex items-center justify-center transition">
+                            <i class="fas fa-times text-xs"></i>
+                        </button>
+                    </div>
+                    <div class="p-4 sm:p-5 overflow-y-auto flex-1">
+                        <div class="grid grid-cols-3 gap-3 mb-4">
+                            <div class="border border-slate-200 rounded-xl p-2.5 bg-slate-50/70">
+                                <div class="text-[9px] font-bold uppercase text-slate-400">SGPA</div>
+                                <div class="text-base sm:text-lg font-extrabold text-blue-700 font-mono-num" id="msSgpa">-</div>
+                            </div>
+                            <div class="border border-slate-200 rounded-xl p-2.5 bg-slate-50/70">
+                                <div class="text-[9px] font-bold uppercase text-slate-400">Total Marks</div>
+                                <div class="text-sm sm:text-base font-extrabold text-slate-900 font-mono-num" id="msMarks">-</div>
+                            </div>
+                            <div class="border border-slate-200 rounded-xl p-2.5 bg-slate-50/70">
+                                <div class="text-[9px] font-bold uppercase text-slate-400">Result</div>
+                                <div class="mt-0.5" id="msStatus">-</div>
+                            </div>
+                        </div>
+                        <div class="border border-slate-200 rounded-xl overflow-x-auto">
+                            <table class="w-full text-left border-collapse">
+                                <thead>
+                                    <tr class="bg-slate-50 border-b border-slate-200 text-[9px] sm:text-[10px] font-bold uppercase tracking-wider text-slate-500">
+                                        <th class="p-2.5">Code</th>
+                                        <th class="p-2.5">Subject</th>
+                                        <th class="p-2.5 text-center">Marks</th>
+                                        <th class="p-2.5 text-center">%</th>
+                                        <th class="p-2.5 text-center">Grade</th>
+                                        <th class="p-2.5 text-center">GP</th>
+                                        <th class="p-2.5 text-center">CP</th>
+                                    </tr>
+                                </thead>
+                                <tbody id="msBody"></tbody>
+                            </table>
+                        </div>
+                    </div>
+                </div>
+            </div>
+
             <script>
                 const overallData = {overall_json};
-                const subjectsData = {subjects_json};
+                const streamsData = {streams_json};
                 const csvBase64 = "{csv_b64}";
-                let activeTab = 'overall';
+                // Default to first branch tab if available, otherwise combined
+                let activeTab = streamsData.length > 0 ? 'stream_0' : 'combined';
 
                 function buildTabs() {{
                     const bar = document.getElementById('tabBar');
-                    let html = `<button class="tab-btn px-3.5 py-1.5 rounded-lg text-[11px] font-bold whitespace-nowrap ${{activeTab === 'overall' ? 'active' : ''}}" onclick="switchTab('overall')">
-                        <i class="fas fa-trophy mr-1"></i> Overall Sem Merit
-                    </button>`;
+                    let html = '';
 
-                    subjectsData.forEach((sub, idx) => {{
-                        const label = sub.type ? `${{sub.type}} (${{sub.code}})` : sub.code;
-                        html += `<button class="tab-btn px-3 py-1.5 rounded-lg text-[11px] font-semibold whitespace-nowrap ${{activeTab === 'sub_' + idx ? 'active' : ''}}" onclick="switchTab('sub_${{idx}}')" title="${{sub.name}}">
-                            ${{label}}
+                    streamsData.forEach((st, idx) => {{
+                        html += `<button class="tab-btn px-3.5 py-1.5 rounded-lg text-[11px] font-bold whitespace-nowrap ${{activeTab === 'stream_' + idx ? 'active' : ''}}" onclick="switchTab('stream_${{idx}}')">
+                            ${{st.name}} <span class="opacity-60 font-mono-num ml-1">(${{st.count}})</span>
                         </button>`;
                     }});
 
-                    html += `<button class="tab-btn px-3.5 py-1.5 rounded-lg text-[11px] font-bold whitespace-nowrap ${{activeTab === 'individual' ? 'active' : ''}}" onclick="switchTab('individual')">
-                        <i class="fas fa-id-card mr-1"></i> Individual Cards
+                    html += `<button class="tab-btn px-3.5 py-1.5 rounded-lg text-[11px] font-bold whitespace-nowrap ${{activeTab === 'combined' ? 'active' : ''}}" onclick="switchTab('combined')">
+                        <i class="fas fa-layer-group mr-1"></i> Combined All (${{overallData.length}})
                     </button>`;
 
                     bar.innerHTML = html;
@@ -583,125 +618,108 @@ if uploaded_files:
                     return `<span class="font-semibold text-slate-500 font-mono-num">#${{r}}</span>`;
                 }}
 
+                function openMarksheet(seatNo) {{
+                    const stu = overallData.find(s => s.seat === seatNo);
+                    if (!stu) return;
+                    document.getElementById('msDept').textContent = stu.dept;
+                    document.getElementById('msName').textContent = stu.name;
+                    document.getElementById('msMeta').textContent = `Seat: ${{stu.seat}}  |  Overall Rank: #${{stu.rank}}`;
+                    document.getElementById('msSgpa').textContent = stu.sgpa;
+                    document.getElementById('msMarks').textContent = `${{stu.marks}} (${{stu.perc}})`;
+                    document.getElementById('msStatus').innerHTML = statusPill(stu.status);
+
+                    const body = document.getElementById('msBody');
+                    if (stu.subjects && stu.subjects.length > 0) {{
+                        body.innerHTML = stu.subjects.map(s => `
+                            <tr class="border-b border-slate-100 last:border-0 text-[11px] hover:bg-slate-50">
+                                <td class="p-2.5 font-mono-num text-slate-500 whitespace-nowrap">${{s.code}}</td>
+                                <td class="p-2.5 font-medium text-slate-900">${{s.type ? s.type + ' - ' : ''}}${{s.name}}</td>
+                                <td class="p-2.5 text-center font-mono-num font-bold text-slate-800 whitespace-nowrap">${{s.marks}}</td>
+                                <td class="p-2.5 text-center font-mono-num font-bold text-blue-700 whitespace-nowrap">${{s.pct}}%</td>
+                                <td class="p-2.5 text-center font-bold whitespace-nowrap">${{s.grade}}</td>
+                                <td class="p-2.5 text-center font-mono-num text-slate-600 whitespace-nowrap">${{s.gp}}</td>
+                                <td class="p-2.5 text-center font-mono-num text-slate-600 whitespace-nowrap">${{s.cp}}</td>
+                            </tr>`).join('');
+                    }} else {{
+                        body.innerHTML = `<tr><td colspan="7" class="p-6 text-center text-xs text-slate-400">Detailed subject breakdown not available for this marksheet.</td></tr>`;
+                    }}
+                    document.getElementById('marksheetModal').classList.remove('hidden');
+                }}
+
+                function closeMarksheet() {{
+                    document.getElementById('marksheetModal').classList.add('hidden');
+                }}
+
+                function updateKPIs(total, passed, top, avg) {{
+                    document.getElementById('kpiTotal').textContent = total;
+                    document.getElementById('kpiPassed').textContent = passed;
+                    document.getElementById('kpiTop').textContent = top;
+                    document.getElementById('kpiAvg').textContent = avg;
+                }}
+
                 function renderActiveView() {{
                     const q = (document.getElementById('searchInput').value || '').toLowerCase().trim();
                     const container = document.getElementById('viewContainer');
 
-                    if (activeTab === 'overall') {{
-                        const filtered = overallData.filter(r => r.name.toLowerCase().includes(q) || r.seat.toLowerCase().includes(q) || r.dept.toLowerCase().includes(q));
-                        let rows = filtered.map(r => `
-                            <tr class="hover:bg-slate-50 transition-colors border-b border-slate-100 last:border-0">
-                                <td class="p-2.5 text-center text-xs whitespace-nowrap">${{rankBadge(r.rank)}}</td>
-                                <td class="p-2.5 text-xs font-mono-num text-slate-500 whitespace-nowrap">${{r.seat}}</td>
-                                <td class="p-2.5 text-xs font-semibold text-slate-900">${{r.name}}</td>
-                                <td class="p-2.5 text-[10px] font-semibold text-slate-600 whitespace-nowrap">${{r.dept}}</td>
-                                <td class="p-2.5 text-xs font-extrabold text-blue-700 font-mono-num text-center whitespace-nowrap">${{r.sgpa}}</td>
-                                <td class="p-2.5 text-xs font-mono-num text-slate-700 text-center whitespace-nowrap">${{r.marks}}</td>
-                                <td class="p-2.5 text-xs font-bold text-slate-900 font-mono-num text-center whitespace-nowrap">${{r.perc}}</td>
-                                <td class="p-2.5 text-center whitespace-nowrap">${{statusPill(r.status)}}</td>
-                            </tr>`).join('');
-                        container.innerHTML = `
-                            <table class="w-full text-left border-collapse">
-                                <thead>
-                                    <tr class="bg-slate-50 border-b border-slate-200 text-[10px] font-bold uppercase tracking-wider text-slate-500">
-                                        <th class="p-2.5 text-center">Rank</th>
-                                        <th class="p-2.5">Seat No</th>
-                                        <th class="p-2.5">Student Name</th>
-                                        <th class="p-2.5">Dept</th>
-                                        <th class="p-2.5 text-center">SGPA</th>
-                                        <th class="p-2.5 text-center">Marks</th>
-                                        <th class="p-2.5 text-center">%</th>
-                                        <th class="p-2.5 text-center">Result</th>
-                                    </tr>
-                                </thead>
-                                <tbody>${{rows || '<tr><td colspan="8" class="p-6 text-center text-xs text-slate-400">No matching students.</td></tr>'}}</tbody>
-                            </table>`;
-                    }} else if (activeTab.startsWith('sub_')) {{
-                        const idx = parseInt(activeTab.replace('sub_', ''), 10);
-                        const sub = subjectsData[idx];
-                        const filtered = sub.rows.filter(r => r.name.toLowerCase().includes(q) || r.seat.toLowerCase().includes(q));
-                        let rows = filtered.map(r => `
-                            <tr class="hover:bg-slate-50 transition-colors border-b border-slate-100 last:border-0">
-                                <td class="p-2.5 text-center text-xs whitespace-nowrap">${{rankBadge(r.rank)}}</td>
-                                <td class="p-2.5 text-xs font-mono-num text-slate-500 whitespace-nowrap">${{r.seat}}</td>
-                                <td class="p-2.5 text-xs font-semibold text-slate-900">${{r.name}}</td>
-                                <td class="p-2.5 text-xs font-mono-num font-bold text-slate-800 text-center whitespace-nowrap">${{r.marks}}</td>
-                                <td class="p-2.5 text-xs font-extrabold text-blue-700 font-mono-num text-center whitespace-nowrap">${{r.pct}}%</td>
-                                <td class="p-2.5 text-xs font-bold text-slate-800 text-center whitespace-nowrap">${{r.grade}}</td>
-                                <td class="p-2.5 text-xs font-mono-num text-slate-600 text-center whitespace-nowrap">${{r.gp}}</td>
-                                <td class="p-2.5 text-xs font-mono-num text-slate-600 text-center whitespace-nowrap">${{r.cp}}</td>
-                            </tr>`).join('');
-                        container.innerHTML = `
-                            <div class="p-3 sm:p-4 bg-slate-50/80 border-b border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-1">
-                                <div>
-                                    <span class="text-[10px] font-bold uppercase tracking-wider text-blue-700">${{sub.type}} &middot; Code ${{sub.code}}</span>
-                                    <h2 class="text-xs sm:text-sm font-extrabold text-slate-900">${{sub.name}}</h2>
-                                </div>
-                                <span class="text-[10px] font-semibold text-slate-500">${{filtered.length}} Students Ranked</span>
-                            </div>
-                            <table class="w-full text-left border-collapse">
-                                <thead>
-                                    <tr class="bg-slate-50 border-b border-slate-200 text-[10px] font-bold uppercase tracking-wider text-slate-500">
-                                        <th class="p-2.5 text-center">Rank</th>
-                                        <th class="p-2.5">Seat No</th>
-                                        <th class="p-2.5">Student Name</th>
-                                        <th class="p-2.5 text-center">Marks</th>
-                                        <th class="p-2.5 text-center">%</th>
-                                        <th class="p-2.5 text-center">Grade</th>
-                                        <th class="p-2.5 text-center">GP</th>
-                                        <th class="p-2.5 text-center">CP</th>
-                                    </tr>
-                                </thead>
-                                <tbody>${{rows}}</tbody>
-                            </table>`;
+                    let dataRows = [];
+                    let isCombined = (activeTab === 'combined');
+                    let heading = 'Combined Merit List (All Streams)';
+
+                    if (isCombined) {{
+                        dataRows = overallData;
+                        updateKPIs('{total_stu}', '{passed_stu}', '{top_sgpa}', '{avg_sgpa}');
                     }} else {{
-                        const filtered = overallData.filter(r => r.name.toLowerCase().includes(q) || r.seat.toLowerCase().includes(q));
-                        let cards = filtered.map(r => {{
-                            let subRows = (r.subjects || []).map(s => `
-                                <tr class="border-b border-slate-100 last:border-0 text-[11px]">
-                                    <td class="py-1.5 px-2 font-mono-num text-slate-500 whitespace-nowrap">${{s.code}}</td>
-                                    <td class="py-1.5 px-2 font-medium text-slate-800">${{s.type}} - ${{s.name}}</td>
-                                    <td class="py-1.5 px-2 text-center font-mono-num font-bold text-slate-800 whitespace-nowrap">${{s.marks}}</td>
-                                    <td class="py-1.5 px-2 text-center font-mono-num text-blue-700 font-bold whitespace-nowrap">${{s.pct}}%</td>
-                                    <td class="py-1.5 px-2 text-center font-bold whitespace-nowrap">${{s.grade}}</td>
-                                </tr>`).join('');
-                            return `
-                            <div class="border border-slate-200 rounded-xl overflow-hidden bg-white">
-                                <div class="p-3 bg-slate-50 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
-                                    <div>
-                                        <div class="text-[10px] font-mono-num text-slate-500">Rank #${{r.rank}} &middot; Seat ${{r.seat}}</div>
-                                        <div class="text-xs sm:text-sm font-extrabold text-slate-900">${{r.name}}</div>
-                                    </div>
-                                    <div class="flex items-center gap-3">
-                                        <div class="text-right">
-                                            <div class="text-[9px] uppercase font-bold text-slate-400">SGPA</div>
-                                            <div class="text-sm font-extrabold text-blue-700 font-mono-num">${{r.sgpa}}</div>
-                                        </div>
-                                        <div class="text-right">
-                                            <div class="text-[9px] uppercase font-bold text-slate-400">Total</div>
-                                            <div class="text-xs font-bold text-slate-800 font-mono-num">${{r.marks}} (${{r.perc}})</div>
-                                        </div>
-                                        ${{statusPill(r.status)}}
-                                    </div>
-                                </div>
-                                <div class="overflow-x-auto">
-                                    <table class="w-full text-left border-collapse">
-                                        <thead>
-                                            <tr class="bg-white border-b border-slate-200 text-[9px] font-bold uppercase text-slate-400">
-                                                <th class="py-1.5 px-2">Code</th>
-                                                <th class="py-1.5 px-2">Subject</th>
-                                                <th class="py-1.5 px-2 text-center">Marks</th>
-                                                <th class="py-1.5 px-2 text-center">%</th>
-                                                <th class="py-1.5 px-2 text-center">Grade</th>
-                                            </tr>
-                                        </thead>
-                                        <tbody>${{subRows || '<tr><td colspan="5" class="p-3 text-center text-xs text-slate-400">No subject breakdown found.</td></tr>'}}</tbody>
-                                    </table>
-                                </div>
-                            </div>`;
-                        }}).join('');
-                        container.innerHTML = `<div class="p-3 sm:p-4 grid grid-cols-1 gap-4 bg-slate-50/40">${{cards}}</div>`;
+                        const idx = parseInt(activeTab.replace('stream_', ''), 10);
+                        const st = streamsData[idx];
+                        dataRows = st.rows;
+                        heading = `${{st.name}} Branch Merit List`;
+                        updateKPIs(st.count, st.passed, st.top_sgpa, st.avg_sgpa);
                     }}
+
+                    const filtered = dataRows.filter(r =>
+                        r.name.toLowerCase().includes(q) ||
+                        r.seat.toLowerCase().includes(q) ||
+                        r.dept.toLowerCase().includes(q)
+                    );
+
+                    const rowsHtml = filtered.map(r => `
+                        <tr class="hover:bg-slate-50 transition-colors border-b border-slate-100 last:border-0">
+                            <td class="p-2.5 text-center text-xs whitespace-nowrap">${{rankBadge(isCombined ? r.rank : r.branch_rank)}}</td>
+                            <td class="p-2.5 text-xs font-mono-num text-slate-500 whitespace-nowrap">${{r.seat}}</td>
+                            <td class="p-2.5 text-xs font-semibold text-slate-900">${{r.name}}</td>
+                            <td class="p-2.5 text-[10px] font-semibold text-slate-600 whitespace-nowrap">${{r.dept}}</td>
+                            <td class="p-2.5 text-xs font-extrabold text-blue-700 font-mono-num text-center whitespace-nowrap">${{r.sgpa}}</td>
+                            <td class="p-2.5 text-xs font-mono-num text-slate-700 text-center whitespace-nowrap">${{r.marks}}</td>
+                            <td class="p-2.5 text-xs font-bold text-slate-900 font-mono-num text-center whitespace-nowrap">${{r.perc}}</td>
+                            <td class="p-2.5 text-center whitespace-nowrap">${{statusPill(r.status)}}</td>
+                            <td class="p-2.5 text-center whitespace-nowrap">
+                                <button onclick="openMarksheet('${{r.seat}}')" class="px-2.5 py-1 rounded-md border border-slate-200 bg-white hover:bg-slate-900 hover:text-white hover:border-slate-900 text-[10px] font-bold text-slate-700 transition inline-flex items-center gap-1">
+                                    <i class="fas fa-eye text-[9px]"></i> View
+                                </button>
+                            </td>
+                        </tr>`).join('');
+
+                    container.innerHTML = `
+                        <div class="px-4 py-3 bg-slate-50/80 border-b border-slate-200 flex items-center justify-between gap-2">
+                            <span class="text-xs font-extrabold text-slate-900">${{heading}}</span>
+                            <span class="text-[10px] font-semibold text-slate-500">${{filtered.length}} Students</span>
+                        </div>
+                        <table class="w-full text-left border-collapse">
+                            <thead>
+                                <tr class="bg-slate-50 border-b border-slate-200 text-[10px] font-bold uppercase tracking-wider text-slate-500">
+                                    <th class="p-2.5 text-center">Rank</th>
+                                    <th class="p-2.5">Seat No</th>
+                                    <th class="p-2.5">Student Name</th>
+                                    <th class="p-2.5">Stream</th>
+                                    <th class="p-2.5 text-center">SGPA</th>
+                                    <th class="p-2.5 text-center">Marks</th>
+                                    <th class="p-2.5 text-center">%</th>
+                                    <th class="p-2.5 text-center">Result</th>
+                                    <th class="p-2.5 text-center">Marksheet</th>
+                                </tr>
+                            </thead>
+                            <tbody>${{rowsHtml || '<tr><td colspan="9" class="p-6 text-center text-xs text-slate-400">No matching students.</td></tr>'}}</tbody>
+                        </table>`;
                 }}
 
                 function downloadCSV() {{
@@ -744,96 +762,91 @@ if uploaded_files:
                 function generateActivePDF() {{
                     const {{ jsPDF }} = window.jspdf;
                     const doc = new jsPDF({{ orientation: 'portrait', unit: 'mm', format: 'a4' }});
-                    if (activeTab.startsWith('sub_')) {{
-                        const sub = subjectsData[parseInt(activeTab.replace('sub_', ''), 10)];
-                        doc.setFont('helvetica', 'bold');
-                        doc.setFontSize(13);
-                        doc.text(`${{sub.type}} (${{sub.code}}) - Subject Merit List`, 10, 16);
-                        doc.setFontSize(8.5);
-                        doc.setTextColor(100, 116, 139);
-                        doc.text(sub.name.slice(0, 95), 10, 22);
-                        doc.autoTable({{
-                            startY: 27,
-                            margin: {{ top: 15, bottom: 20, left: 10, right: 10 }},
-                            head: [['RANK', 'SEAT NO', 'STUDENT NAME', 'MARKS', '%', 'GRADE', 'GP', 'CP']],
-                            body: sub.rows.map(r => [r.rank <= 3 ? String(r.rank) : '#' + r.rank, r.seat, r.name, r.marks, r.pct + '%', r.grade, r.gp, r.cp]),
-                            theme: 'grid',
-                            rowPageBreak: 'avoid',
-                            headStyles: {{ fillColor: [15, 23, 42], fontSize: 7.5 }},
-                            styles: {{ fontSize: 7.5, cellPadding: 2.2, overflow: 'linebreak' }}
-                        }});
-                        decoratePages(doc);
-                        doc.save(`MKBU_Subject_${{sub.code}}.pdf`);
-                    }} else {{
-                        doc.setFont('helvetica', 'bold');
-                        doc.setFontSize(14);
-                        doc.text('FINAL OVERALL MERIT LIST (SGPA)', 10, 16);
-                        doc.setFontSize(8.5);
-                        doc.setTextColor(100, 116, 139);
-                        doc.text('Sorted by SGPA & Total Percentage | ATOM ACADEMY', 10, 22);
-                        doc.autoTable({{
-                            startY: 27,
-                            margin: {{ top: 15, bottom: 20, left: 10, right: 10 }},
-                            head: [['RANK', 'SEAT NO', 'STUDENT NAME', 'DEPT', 'SGPA', 'MARKS', '%', 'RESULT']],
-                            body: overallData.map(r => [r.rank <= 3 ? String(r.rank) : '#' + r.rank, r.seat, r.name, r.dept, r.sgpa, r.marks, r.perc, r.status]),
-                            theme: 'grid',
-                            rowPageBreak: 'avoid',
-                            headStyles: {{ fillColor: [15, 23, 42], fontSize: 7.5 }},
-                            styles: {{ fontSize: 7.5, cellPadding: 2.2, overflow: 'linebreak' }},
-                            columnStyles: {{
-                                0: {{ cellWidth: 12, halign: 'center' }},
-                                1: {{ cellWidth: 20 }},
-                                2: {{ cellWidth: 58, fontStyle: 'bold' }},
-                                3: {{ cellWidth: 18, halign: 'center' }},
-                                4: {{ cellWidth: 16, halign: 'center', fontStyle: 'bold', textColor: [29, 78, 216] }},
-                                5: {{ cellWidth: 22, halign: 'center' }},
-                                6: {{ cellWidth: 22, halign: 'center' }},
-                                7: {{ cellWidth: 22, halign: 'center', fontSize: 7 }}
-                            }}
-                        }});
-                        decoratePages(doc);
-                        doc.save('MKBU_Overall_Merit_List.pdf');
+                    const isCombined = (activeTab === 'combined');
+                    let title = 'COMBINED MERIT LIST (ALL STREAMS)';
+                    let rows = overallData;
+                    let filename = 'MKBU_Combined_Merit_List.pdf';
+
+                    if (!isCombined) {{
+                        const st = streamsData[parseInt(activeTab.replace('stream_', ''), 10)];
+                        title = `${{st.name.toUpperCase()}} BRANCH MERIT LIST`;
+                        rows = st.rows;
+                        filename = `MKBU_${{st.name}}_Merit_List.pdf`;
                     }}
+
+                    doc.setFont('helvetica', 'bold');
+                    doc.setFontSize(14);
+                    doc.text(title, 10, 16);
+                    doc.setFontSize(8.5);
+                    doc.setTextColor(100, 116, 139);
+                    doc.text('Sorted by SGPA & Total Percentage | ATOM ACADEMY', 10, 22);
+                    doc.autoTable({{
+                        startY: 27,
+                        margin: {{ top: 15, bottom: 20, left: 10, right: 10 }},
+                        head: [['RANK', 'SEAT NO', 'STUDENT NAME', 'STREAM', 'SGPA', 'MARKS', '%', 'RESULT']],
+                        body: rows.map(r => [
+                            (isCombined ? r.rank : r.branch_rank) <= 3 ? String(isCombined ? r.rank : r.branch_rank) : '#' + (isCombined ? r.rank : r.branch_rank),
+                            r.seat, r.name, r.dept, r.sgpa, r.marks, r.perc, r.status
+                        ]),
+                        theme: 'grid',
+                        rowPageBreak: 'avoid',
+                        headStyles: {{ fillColor: [15, 23, 42], fontSize: 7.5 }},
+                        styles: {{ fontSize: 7.5, cellPadding: 2.2, overflow: 'linebreak' }},
+                        columnStyles: {{
+                            0: {{ cellWidth: 12, halign: 'center' }},
+                            1: {{ cellWidth: 20 }},
+                            2: {{ cellWidth: 58, fontStyle: 'bold' }},
+                            3: {{ cellWidth: 18, halign: 'center' }},
+                            4: {{ cellWidth: 16, halign: 'center', fontStyle: 'bold', textColor: [29, 78, 216] }},
+                            5: {{ cellWidth: 22, halign: 'center' }},
+                            6: {{ cellWidth: 22, halign: 'center' }},
+                            7: {{ cellWidth: 22, halign: 'center', fontSize: 7 }}
+                        }}
+                    }});
+                    decoratePages(doc);
+                    doc.save(filename);
                 }}
 
                 function generateAllPDF() {{
                     const {{ jsPDF }} = window.jspdf;
                     const doc = new jsPDF({{ orientation: 'portrait', unit: 'mm', format: 'a4' }});
+                    streamsData.forEach((st, idx) => {{
+                        if (idx > 0) doc.addPage();
+                        doc.setFont('helvetica', 'bold');
+                        doc.setFontSize(13);
+                        doc.setTextColor(15, 23, 42);
+                        doc.text(`${{st.name.toUpperCase()}} BRANCH MERIT LIST`, 10, 16);
+                        doc.setFontSize(8);
+                        doc.setTextColor(100, 116, 139);
+                        doc.text(`Students: ${{st.count}} | Top SGPA: ${{st.top_sgpa}} | Avg SGPA: ${{st.avg_sgpa}}`, 10, 21);
+                        doc.autoTable({{
+                            startY: 26,
+                            margin: {{ top: 15, bottom: 20, left: 10, right: 10 }},
+                            head: [['RANK', 'SEAT NO', 'STUDENT NAME', 'SGPA', 'MARKS', '%', 'RESULT']],
+                            body: st.rows.map(r => [r.branch_rank <= 3 ? String(r.branch_rank) : '#' + r.branch_rank, r.seat, r.name, r.sgpa, r.marks, r.perc, r.status]),
+                            theme: 'grid',
+                            rowPageBreak: 'avoid',
+                            headStyles: {{ fillColor: [29, 78, 216], fontSize: 7.5 }},
+                            styles: {{ fontSize: 7.5, cellPadding: 2.2, overflow: 'linebreak' }}
+                        }});
+                    }});
+                    if (streamsData.length > 0) doc.addPage();
                     doc.setFont('helvetica', 'bold');
-                    doc.setFontSize(14);
-                    doc.text('MKBU COMPLETE MERIT REPORT (OVERALL + SUBJECT-WISE)', 10, 16);
+                    doc.setFontSize(13);
+                    doc.setTextColor(15, 23, 42);
+                    doc.text('COMBINED MERIT LIST (ALL STREAMS)', 10, 16);
                     doc.autoTable({{
                         startY: 22,
                         margin: {{ top: 15, bottom: 20, left: 10, right: 10 }},
-                        head: [['RANK', 'SEAT NO', 'STUDENT NAME', 'DEPT', 'SGPA', 'MARKS', '%', 'RESULT']],
+                        head: [['RANK', 'SEAT NO', 'STUDENT NAME', 'STREAM', 'SGPA', 'MARKS', '%', 'RESULT']],
                         body: overallData.map(r => [r.rank <= 3 ? String(r.rank) : '#' + r.rank, r.seat, r.name, r.dept, r.sgpa, r.marks, r.perc, r.status]),
                         theme: 'grid',
                         rowPageBreak: 'avoid',
                         headStyles: {{ fillColor: [15, 23, 42], fontSize: 7.5 }},
                         styles: {{ fontSize: 7.5, cellPadding: 2, overflow: 'linebreak' }}
                     }});
-                    subjectsData.forEach(sub => {{
-                        doc.addPage();
-                        doc.setFont('helvetica', 'bold');
-                        doc.setFontSize(12);
-                        doc.setTextColor(15, 23, 42);
-                        doc.text(`${{sub.type}} (${{sub.code}}) - Subject Ranking`, 10, 16);
-                        doc.setFontSize(8);
-                        doc.setTextColor(100, 116, 139);
-                        doc.text(sub.name.slice(0, 100), 10, 21);
-                        doc.autoTable({{
-                            startY: 26,
-                            margin: {{ top: 15, bottom: 20, left: 10, right: 10 }},
-                            head: [['RANK', 'SEAT NO', 'STUDENT NAME', 'MARKS', '%', 'GRADE', 'GP', 'CP']],
-                            body: sub.rows.map(r => [r.rank <= 3 ? String(r.rank) : '#' + r.rank, r.seat, r.name, r.marks, r.pct + '%', r.grade, r.gp, r.cp]),
-                            theme: 'grid',
-                            rowPageBreak: 'avoid',
-                            headStyles: {{ fillColor: [29, 78, 216], fontSize: 7.5 }},
-                            styles: {{ fontSize: 7.5, cellPadding: 2, overflow: 'linebreak' }}
-                        }});
-                    }});
                     decoratePages(doc);
-                    doc.save('MKBU_Complete_Merit_Report.pdf');
+                    doc.save('MKBU_Complete_Branch_Merit_Report.pdf');
                 }}
 
                 buildTabs();
@@ -843,5 +856,5 @@ if uploaded_files:
         </html>"""
 
         # Embed custom HTML directly inside Streamlit
-        st.subheader("🏆 Your Advanced Merit Dashboard")
+        st.subheader("🏆 Your Advanced Branch-Wise Merit Dashboard")
         components.html(html_template, height=1050, scrolling=True)
