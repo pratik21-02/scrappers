@@ -48,6 +48,14 @@ if uploaded_files:
         
         extracted_students = []
         
+        # 1. READ PDFs AND EXTRACT SEAT NOS & SIDs
+        with st.spinner("Extracting Data from PDFs..."):
+            for file in uploaded_files:
+                pdf_reader = PyPDF2.PdfReader(file)
+                full_text = ""
+                for page in pdf_reader.pages:
+                    full_text += (page.extract_text() or "") + " "
+
                 # Dynamic Course / Branch / Stream Name Detection from Filename + PDF Header
                 f_low = file.name.lower()
                 header_sample = full_text[:1200].lower()
