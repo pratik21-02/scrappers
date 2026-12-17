@@ -47,30 +47,123 @@ if uploaded_files:
     if st.button("🚀 Fetch Results & Generate Merit List", type="primary", use_container_width=True):
         
         extracted_students = []
-        
+
+        # --- UNIVERSAL STREAM & SPECIALIZATION CATALOG (ALL FACULTIES) ---
+        # Ordered from most specific specialization -> general department -> broad degree
+        STREAM_CATALOG = [
+            # Chemistry Specializations (M.Sc. / B.Sc.)
+            ("Inorganic", [r"\binorganic\b"]),
+            ("Organic", [r"\borganic\b"]),
+            ("Analytical", [r"\banalytical\b"]),
+            ("Physical", [r"\bphysical\s+chem", r"\bphysical\b"]),
+            ("Industrial Chem", [r"\bindustrial\s+chem"]),
+            ("Polymer", [r"\bpolymer\b"]),
+            # Life Sciences & Core Sciences
+            ("Microbiology", [r"\bmicrobiology\b", r"\bmim\d{3}\b", r"\bmic\d{3}\b"]),
+            ("Biotechnology", [r"\bbiotechnology\b", r"\bbiotech\b", r"\bbtm\d{3}\b"]),
+            ("Biochemistry", [r"\bbiochemistry\b", r"\bbcm\d{3}\b"]),
+            ("Bioinformatics", [r"\bbioinformatics\b"]),
+            ("Zoology", [r"\bzoology\b", r"\bzom\d{3}\b", r"\bzoo\d{3}\b"]),
+            ("Botany", [r"\bbotany\b", r"\bbom\d{3}\b", r"\bbot\d{3}\b"]),
+            ("Marine Science", [r"\bmarine\b"]),
+            ("Environmental Sci", [r"\benvironmental\s+sci"]),
+            ("Chemistry", [r"\bchemistry\b", r"\bchm\d{3}\b", r"\bche\d{3}\b"]),
+            ("Physics", [r"\bphysics\b", r"\bphm\d{3}\b", r"\bphy\d{3}\b"]),
+            ("Mathematics", [r"\bmathematics\b", r"\bmaths?\b", r"\bmam\d{3}\b", r"\bmat\d{3}\b"]),
+            ("Statistics", [r"\bstatistics\b", r"\bstm\d{3}\b", r"\bsta\d{3}\b"]),
+            ("Electronics", [r"\belectronics\b"]),
+            ("Geology", [r"\bgeology\b"]),
+            # IT & Computer Science
+            ("Computer Science", [r"\bcomputer\s+sci", r"\bm\.?sc\.?\s*\(?it\)?", r"\bb\.?sc\.?\s*\(?it\)?", r"\bcsm\d{3}\b"]),
+            ("BCA", [r"\bb\.?c\.?a\.?\b"]),
+            ("MCA", [r"\bm\.?c\.?a\.?\b"]),
+            # Commerce & Management
+            ("Accountancy", [r"\baccountancy\b", r"\baccounting\b"]),
+            ("Finance", [r"\bfinance\b"]),
+            ("Marketing", [r"\bmarketing\b"]),
+            ("HR Management", [r"\bhuman\s+resource\b"]),
+            ("BBA", [r"\bb\.?b\.?a\.?\b"]),
+            ("MBA", [r"\bm\.?b\.?a\.?\b"]),
+            ("M.Com", [r"\bm\.?\s*com\b"]),
+            ("B.Com", [r"\bb\.?\s*com\b", r"\bcommerce\b"]),
+            # Arts & Humanities
+            ("Psychology", [r"\bpsychology\b"]),
+            ("Sociology", [r"\bsociology\b"]),
+            ("Economics", [r"\beconomics\b"]),
+            ("History", [r"\bhistory\b"]),
+            ("Political Science", [r"\bpolitical\s+sci"]),
+            ("Geography", [r"\bgeography\b"]),
+            ("Philosophy", [r"\bphilosophy\b"]),
+            ("English", [r"\benglish\s+lit", r"\benglish\b"]),
+            ("Gujarati", [r"\bgujarati\b"]),
+            ("Hindi", [r"\bhindi\b"]),
+            ("Sanskrit", [r"\bsanskrit\b"]),
+            ("Journalism", [r"\bjournalism\b", r"\bmass\s+comm"]),
+            # Law & Education
+            ("LL.B", [r"\bll\.?b\.?\b", r"\blaw\b"]),
+            ("B.Ed", [r"\bb\.?\s*ed\.?\b", r"\beducation\b"]),
+            # Broad Degree Fallbacks
+            ("M.Sc", [r"\bm\.?\s*sc\.?\b"]),
+            ("B.Sc", [r"\bb\.?\s*sc\.?\b"]),
+            ("M.A", [r"\bm\.?\s*a\.?\b"]),
+            ("B.A", [r"\bb\.?\s*a\.?\b"]),
+        ]
+
+        def detect_branch_label(text_chunk, ignore_broad=False):
+            if not text_chunk:
+                return None
+            t = text_chunk.lower()
+            broad_set = {"M.Sc", "B.Sc", "M.A", "B.A", "B.Com", "M.Com"}
+            for label, patterns in STREAM_CATALOG:
+                if ignore_broad and label in broad_set:
+                    continue
+                for pat in patterns:
+                    if re.search(pat, t):
+                        return label
+            return None
+
+        def detect_branch_from_marksheet(subjects_list, page_text, fallback_branch):
+            """
+            NASA-Level Live Marksheet Classifier:
+            1. Prioritizes Major / Core subjects (ignores Minor, MDC, AEC, SEC, IKS)
+               so a Zoology Major with Minor Chemistry is classified as Zoology!
+            2. Checks all subjects if no Major/Core tag exists (e.g., CBCS M.Sc. Organic/Physical/Analytical).
+            3. Falls back to PDF section branch if marksheet is empty/absent.
+            """
+            if subjects_list:
+                # Step 1: Filter Major / Core / Specialization subjects first
+                major_subs = [
+                    s for s in subjects_list
+                    if re.search(r'\bmajor\b|\bcore\b|\bdsc\b|\bspec', s.get("type", ""), re.IGNORECASE)
+                ]
+                target_subs = major_subs if major_subs else subjects_list
+
+                # Tally votes across target subjects (so 4 Organic papers beat 1 generic paper)
+                votes = {}
+                for s in target_subs:
+                    # Skip common skill/ability/multidisciplinary papers if mixed in
+                    if not major_subs and re.search(r'\b(minor|mdc|aec|sec|iks|vac|fc|foundation|english\s+lang)\b', f"{s.get('type','')} {s.get('name','')}", re.IGNORECASE):
+                        continue
+                    blob = f"{s.get('code','')} {s.get('name','')}"
+                    lbl = detect_branch_label(blob, ignore_broad=True)
+                    if lbl:
+                        votes[lbl] = votes.get(lbl, 0) + 1
+
+                if votes:
+                    # Pick the highest-voted specialization/stream
+                    return max(votes.items(), key=lambda kv: kv[1])[0]
+
+            # Step 2: Check Programme line in marksheet (if fallback is generic)
+            prog_match = re.search(r'PROGRAMME[^:]*:\s*([^\n|]+)', page_text, re.IGNORECASE)
+            if prog_match and fallback_branch in ("General", "Department", "B.Sc", "M.Sc", "B.A", "M.A", "B.Com", "M.Com"):
+                prog_lbl = detect_branch_label(prog_match.group(1), ignore_broad=True)
+                if prog_lbl:
+                    return prog_lbl
+
+            return fallback_branch
+
         # 1. READ PDFs AND EXTRACT SEAT NOS & SIDs
         with st.spinner("Extracting Data from PDFs..."):
-            def detect_branch_label(text_chunk):
-                t = text_chunk.lower()
-                if "inorganic" in t: return "Inorganic"
-                if "organic" in t: return "Organic"
-                if "analytical" in t: return "Analytical"
-                if "physical" in t: return "Physical"
-                if "biochemistry" in t: return "Biochemistry"
-                if "microbiology" in t: return "Microbiology"
-                if "biotechnology" in t: return "Biotechnology"
-                if "botany" in t: return "Botany"
-                if "zoology" in t: return "Zoology"
-                if "chemistry" in t: return "Chemistry"
-                if "physics" in t: return "Physics"
-                if "math" in t: return "Mathematics"
-                if "b.com" in t: return "B.Com"
-                if "m.com" in t: return "M.Com"
-                if "b.a" in t: return "B.A"
-                if "m.a" in t: return "M.A"
-                if "b.sc" in t: return "B.Sc"
-                return None
-
             for file in uploaded_files:
                 pdf_reader = PyPDF2.PdfReader(file)
                 full_text = ""
@@ -79,24 +172,22 @@ if uploaded_files:
 
                 # Fallback course from filename / PDF header
                 f_low = file.name.lower()
-                default_course = detect_branch_label(f_low) or detect_branch_label(full_text[:1000])
+                default_course = detect_branch_label(f_low) or detect_branch_label(full_text[:1200])
                 if not default_course:
                     clean_name = re.sub(r'[^a-zA-Z\s]', '', file.name.replace('.pdf', ''))
                     words = clean_name.split()
                     default_course = words[0].capitalize() if words else "General"
 
-                # --- NASA-LEVEL INLINE SECTION TRACKING EXTRACTION ---
-                # Tracks subject headers like "22887-Physical Chemistry-III" so a single PDF
-                # with multiple branches assigns each student to their EXACT branch!
+                # --- INLINE SECTION TRACKING EXTRACTION ---
+                # Tracks subject headers like "22887-Physical Chemistry-III" inside multi-branch PDFs
                 current_branch = default_course
                 clean_lines = [ln.strip() for ln in full_text.splitlines() if ln.strip()]
                 branch_by_pos = []
 
                 joined_stream = ""
                 for ln in clean_lines:
-                    # Detect inline subject-header block (e.g., 22881-Organic..., 22887-Physical..., 22893-Analytical...)
-                    if re.search(r'\b\d{5}\s*-\s*[A-Za-z]', ln):
-                        detected = detect_branch_label(ln)
+                    if re.search(r'\b\d{4,5}\s*-\s*[A-Za-z]', ln):
+                        detected = detect_branch_label(ln, ignore_broad=True)
                         if detected:
                             current_branch = detected
                     branch_by_pos.append((len(joined_stream), current_branch))
@@ -116,7 +207,6 @@ if uploaded_files:
                     seat = sorted_seats[i].group()
                     seat_pos = sorted_seats[i].start()
 
-                    # Find the active branch at this student's position in the PDF
                     stu_branch = default_course
                     for pos, b_name in branch_by_pos:
                         if pos <= seat_pos:
@@ -188,8 +278,21 @@ if uploaded_files:
                             name = " ".join(name_node.text.split()) if name_node else "Name Not Found"
                         else:
                             name = "Name Not Found"
-                            
-                        # --- PARSE SUBJECT-WISE TABLE (NEW NEP FORMAT) ---
+
+                        # Extract Student Metadata (College, Programme, Exam Session)
+                        def extract_meta(label_pattern):
+                            lbl = soup.find(string=re.compile(label_pattern, re.IGNORECASE))
+                            if lbl:
+                                nxt = lbl.find_next('td')
+                                if nxt:
+                                    return " ".join(nxt.get_text(" ", strip=True).split())
+                            return ""
+
+                        college_name = extract_meta(r"College\s*:")
+                        programme_name = extract_meta(r"Programme")
+                        exam_session = extract_meta(r"Examination\s+Held")
+
+                        # --- UNIFIED NEP + CBCS MARKSHEET PARSER ---
                         subjects_list = []
                         sgpa_val = -1.0
                         sgpa_str = "N/A"
@@ -202,7 +305,7 @@ if uploaded_files:
                         total_cp = 0
                         result_status = "UNKNOWN"
 
-                        # 1. Extract SGPA & Result Status from NEP marksheet text
+                        # 1. Extract SGPA & Result Status from page text
                         page_text = " ".join(soup.get_text(" ").split())
                         sgpa_match = re.search(r'SGPA\s*[:\-]?\s*(\d+(?:\.\d+)?)', page_text, re.IGNORECASE)
                         if sgpa_match:
@@ -213,23 +316,31 @@ if uploaded_files:
                         if res_match:
                             result_status = res_match.group(1).upper().strip()
 
-                        # 2. Extract Subject-Wise Rows from Result Table
+                        # 2. Extract Subject-Wise Rows (Works for BOTH NEP and CBCS tables!)
                         for tr in soup.find_all('tr'):
+                            # Skip nested layout rows that contain sub-tables
+                            if tr.find('table'):
+                                continue
                             tds = [td.get_text(" ", strip=True) for td in tr.find_all(['td', 'th'])]
                             if not tds:
                                 continue
                             row_upper = " ".join(tds).upper()
 
                             # Parse TOTAL row (NEP format)
-                            if len(tds) >= 4 and (tds[0].upper() == 'TOTAL' or (len(tds) > 2 and tds[2].upper() == 'TOTAL') or ('TOTAL' in row_upper and 'GRAND TOTAL' not in row_upper and 'RESULT' not in row_upper)):
-                                # Match numbers like 550/206 followed by 422
+                            if len(tds) >= 4 and (
+                                tds[0].upper() == 'TOTAL'
+                                or (len(tds) > 2 and tds[2].upper() == 'TOTAL')
+                                or ('TOTAL' in row_upper and 'GRAND TOTAL' not in row_upper and 'RESULT' not in row_upper and 'SUBJECT' not in row_upper)
+                            ):
                                 pair_matches = re.findall(r'(\d+)\s*/\s*(\d+)', row_upper)
                                 all_nums = re.findall(r'\b\d+\b', row_upper)
                                 if pair_matches:
-                                    # Last max/min pair is usually Total Max/Min (e.g., 550/206)
                                     total_max = int(pair_matches[-1][0])
-                                    # Obtained total is typically right after total_max/min
-                                    after_pair = row_upper.split(pair_matches[-1][0] + "/" + pair_matches[-1][1])[-1] if (pair_matches[-1][0] + "/" + pair_matches[-1][1]) in row_upper else row_upper
+                                    last_pair_str = f"{pair_matches[-1][0]}/{pair_matches[-1][1]}"
+                                    idx_pair = row_upper.rfind(pair_matches[-1][0])
+                                    after_pair = row_upper[idx_pair + len(pair_matches[-1][0]):]
+                                    # Remove the "/min" part right after max
+                                    after_pair = re.sub(r'^\s*/\s*\d+', '', after_pair)
                                     after_nums = re.findall(r'\b\d+\b', after_pair)
                                     if after_nums:
                                         total_obtained = int(after_nums[0])
@@ -244,42 +355,92 @@ if uploaded_files:
                                         marks_string = f"{total_obtained} / {total_max}"
                                 continue
 
-                            # Parse Individual Subject Row (starts with 4-6 digit Subject Code)
-                            if re.match(r'^\d{4,6}$', tds[0]) and len(tds) >= 8:
-                                sub_code = tds[0]
-                                sub_type = tds[1] if len(tds) > 1 else ""
-                                sub_name = tds[2] if len(tds) > 2 else ""
-                                # Clean subject name short label
-                                short_name = sub_name.split('-')[0].strip() if '-' in sub_name else sub_name[:22].strip()
-                                sub_key = f"{sub_code} {short_name}"
+                            # Parse Individual Subject Row (starts with 4-6 digit Subject Code, or code in col 1)
+                            code_idx = -1
+                            if re.match(r'^\d{4,6}$', tds[0]):
+                                code_idx = 0
+                            elif len(tds) > 1 and re.match(r'^\d{4,6}$', tds[1]):
+                                code_idx = 1
 
-                                # Extract marks obtained, max, %, grade, GP, CP safely
-                                pair_matches = re.findall(r'(\d+)\s*/\s*(\d+)', " ".join(tds[3:]))
+                            if code_idx != -1 and len(tds) >= code_idx + 5:
+                                sub_code = tds[code_idx]
+                                rest = tds[code_idx + 1:]
+
+                                # Detect whether NEP (has Subject Type like Major-I, Minor-I) or CBCS (Subject Name directly)
+                                if len(rest) >= 9 and re.match(r'^(Major|Minor|MDC|AEC|SEC|IKS|VAC|Core|Elective|DSC|DSE|GE|FC)', rest[0], re.IGNORECASE):
+                                    sub_type = rest[0]
+                                    sub_name = rest[1]
+                                    numeric_cells = rest[2:]
+                                else:
+                                    sub_type = ""
+                                    sub_name = rest[0]
+                                    numeric_cells = rest[1:]
+
+                                # Skip header/garbage rows
+                                if not sub_name or "SUBJECT NAME" in sub_name.upper():
+                                    continue
+
+                                pair_matches = re.findall(r'(\d+)\s*/\s*(\d+)', " ".join(numeric_cells))
                                 sub_max = int(pair_matches[-1][0]) if pair_matches else 0
                                 sub_obt = 0
                                 sub_pct = 0.0
                                 sub_grade = "-"
-                                sub_gp = 0
-                                sub_cp = 0
+                                sub_gp = "-"
+                                sub_cp = "-"
 
-                                # Find percentage and obtained from cells after total max/min
-                                if len(tds) >= 11:
+                                # Case A: NEP format (usually >= 9 numeric cells: credit, cce max/min, cce obt, see max/min, see obt, tot max/min, tot obt, %, grade, gp, cp)
+                                if len(numeric_cells) >= 8 and re.match(r'^[A-FO][+\-]?$|^P$|^AB$', numeric_cells[-3].strip(), re.IGNORECASE):
                                     try:
-                                        sub_obt = int(re.findall(r'\d+', tds[-5])[0]) if re.findall(r'\d+', tds[-5]) else 0
-                                        sub_pct = float(re.findall(r'\d+(?:\.\d+)?', tds[-4])[0]) if re.findall(r'\d+(?:\.\d+)?', tds[-4]) else 0.0
-                                        sub_grade = tds[-3].strip()
-                                        sub_gp = int(re.findall(r'\d+', tds[-2])[0]) if re.findall(r'\d+', tds[-2]) else 0
-                                        sub_cp = int(re.findall(r'\d+', tds[-1])[0]) if re.findall(r'\d+', tds[-1]) else 0
+                                        obt_m = re.findall(r'\d+', numeric_cells[-5])
+                                        pct_m = re.findall(r'\d+(?:\.\d+)?', numeric_cells[-4])
+                                        gp_m = re.findall(r'\d+', numeric_cells[-2])
+                                        cp_m = re.findall(r'\d+', numeric_cells[-1])
+                                        sub_obt = int(obt_m[0]) if obt_m else 0
+                                        sub_pct = float(pct_m[0]) if pct_m else 0.0
+                                        sub_grade = numeric_cells[-3].strip().upper()
+                                        sub_gp = int(gp_m[0]) if gp_m else "-"
+                                        sub_cp = int(cp_m[0]) if cp_m else "-"
                                     except Exception:
                                         pass
-                                elif sub_max > 0:
-                                    nums_tail = re.findall(r'\d+(?:\.\d+)?', " ".join(tds[4:]))
-                                    if nums_tail:
-                                        for n in nums_tail:
-                                            val = float(n)
-                                            if val <= sub_max:
-                                                sub_obt = int(val)
+                                else:
+                                    # Case B: CBCS / Percentage format (e.g., Internal, External, Total, Max/Min, Result/Grade)
+                                    # Check if last cell is a Grade/Status like PASS, FAIL, A, B+, AB
+                                    last_cell = numeric_cells[-1].strip().upper()
+                                    if re.match(r'^(PASS|FAIL|ATKT|AB|ABSENT|[A-FO][+\-]?|P)$', last_cell):
+                                        sub_grade = last_cell
+
+                                    # Extract marks from cells
+                                    clean_nums = []
+                                    for nc in numeric_cells:
+                                        if '/' in nc:
+                                            parts = re.findall(r'\d+', nc)
+                                            if len(parts) >= 2 and sub_max == 0:
+                                                sub_max = int(parts[0])
+                                        else:
+                                            m_num = re.match(r'^(\d+(?:\.\d+)?)\*?$', nc.strip())
+                                            if m_num:
+                                                clean_nums.append(float(m_num.group(1)))
+
+                                    if sub_max == 0 and len(clean_nums) >= 2:
+                                        # Often CBCS lists: [Max, Min, Obt] or [Int, Ext, Total]
+                                        # Heuristic: common paper max marks are 100, 80, 70, 50, 40, 30
+                                        for c_max in (100, 80, 70, 60, 50, 40, 30):
+                                            if float(c_max) in clean_nums:
+                                                sub_max = c_max
                                                 break
+
+                                    if clean_nums:
+                                        # Obtained total is usually the largest valid score <= sub_max (or last integer <= sub_max)
+                                        if sub_max > 0:
+                                            valid_scores = [int(x) for x in clean_nums if x <= sub_max and int(x) != sub_max]
+                                            if valid_scores:
+                                                sub_obt = valid_scores[-1]
+                                            elif float(sub_max) in clean_nums:
+                                                sub_obt = sub_max
+                                        else:
+                                            sub_obt = int(clean_nums[-1])
+
+                                    if sub_max > 0 and sub_obt >= 0:
                                         sub_pct = round((sub_obt / sub_max) * 100, 2)
 
                                 if sub_max > 0 and sub_pct == 0.0 and sub_obt > 0:
@@ -289,10 +450,9 @@ if uploaded_files:
                                     "code": sub_code,
                                     "type": sub_type,
                                     "name": sub_name,
-                                    "short": sub_key,
                                     "obtained": sub_obt,
                                     "max": sub_max,
-                                    "marks": f"{sub_obt} / {sub_max}" if sub_max > 0 else "N/A",
+                                    "marks": f"{sub_obt} / {sub_max}" if sub_max > 0 else (str(sub_obt) if sub_obt > 0 else "N/A"),
                                     "pct": round(sub_pct, 2),
                                     "grade": sub_grade,
                                     "gp": sub_gp,
@@ -330,7 +490,7 @@ if uploaded_files:
                                                 total_obtained = obtained
                                                 total_max = maximum
 
-                        # Compute fallback SGPA display only if missing on RESERVED/FAIL
+                        # Compute fallback if RESERVED/WITHHELD/ABSENT
                         if any(err in result_status.upper() for err in ["RESERVED", "U.ST", "ABSENT", "U.F.M", "WITHHELD"]):
                             sgpa_val = -1.0
                             sgpa_str = "N/A"
@@ -338,18 +498,35 @@ if uploaded_files:
                             percentage_str = "N/A"
                             marks_string = "N/A"
 
-                        # Capture clean university HTML table as fallback for CBCS/percentage View modal
+                        # --- LIVE MARKSHEET BRANCH INTELLIGENCE ---
+                        # Auto-refines each student's branch using their actual Major/Core subjects!
+                        smart_course = detect_branch_from_marksheet(subjects_list, page_text, course)
+
+                        # Build a super-clean sanitized HTML fallback ONLY if structured subject rows weren't extracted
                         raw_table_html = ""
                         if not subjects_list:
-                            result_tables = soup.find_all('table')
-                            best_tbl = max(result_tables, key=lambda t: len(t.get_text(" ", strip=True)), default=None)
-                            if best_tbl:
+                            # Pick the innermost table that contains marks/subjects (not the full page wrapper!)
+                            candidate_tables = [
+                                t for t in soup.find_all('table')
+                                if not t.find('table') and any(k in t.get_text(" ").upper() for k in ("SUBJECT", "GRAND TOTAL", "PAPER", "MARKS", "TOTAL"))
+                            ]
+                            if candidate_tables:
+                                best_tbl = max(candidate_tables, key=lambda t: len(t.find_all('tr')))
+                                # Strip broken images, scripts, inline widths/styles
+                                for bad in best_tbl.find_all(['img', 'script', 'style', 'button', 'input']):
+                                    bad.decompose()
+                                for tag in best_tbl.find_all(True):
+                                    for attr in ['style', 'width', 'height', 'bgcolor', 'class', 'border']:
+                                        tag.attrs.pop(attr, None)
                                 raw_table_html = str(best_tbl)
 
                         results_data.append({
                             "Seat No": seat_no,
-                            "Course": course,
+                            "Course": smart_course,
                             "Name": name,
+                            "College": college_name,
+                            "Programme": programme_name,
+                            "Session": exam_session,
                             "Marks": marks_string,
                             "Obtained": total_obtained,
                             "Max": total_max,
@@ -389,10 +566,17 @@ if uploaded_files:
     if st.session_state.fetch_done and len(st.session_state.results_data) > 0:
         st.markdown("---")
         df = st.session_state.df
-        
+
+        # Detect whether this batch uses SGPA (NEP) or Percentage-only (CBCS)
+        has_sgpa = bool((df["SGPA"] >= 0).any())
+
         # Prepare Overall CSV
-        display_df = df[["Rank", "Course", "Seat No", "Name", "SGPA Str", "Marks", "Percentage Str", "Status"]].copy()
-        display_df.columns = ["Rank", "Stream/Branch", "Seat Number", "Student Name", "SGPA", "Marks", "Percentage", "Result Status"]
+        if has_sgpa:
+            display_df = df[["Rank", "Course", "Seat No", "Name", "SGPA Str", "Marks", "Percentage Str", "Status"]].copy()
+            display_df.columns = ["Rank", "Stream/Branch", "Seat Number", "Student Name", "SGPA", "Marks", "Percentage", "Result Status"]
+        else:
+            display_df = df[["Rank", "Course", "Seat No", "Name", "Marks", "Percentage Str", "Status"]].copy()
+            display_df.columns = ["Rank", "Stream/Branch", "Seat Number", "Student Name", "Marks", "Percentage", "Result Status"]
         csv_b64 = base64.b64encode(display_df.to_csv(index=False).encode('utf-8')).decode('utf-8')
         
         # Prepare full JSON payload for Combined + Stream/Branch-wise tabs
@@ -406,6 +590,9 @@ if uploaded_files:
                 "dept": str(row["Course"]),
                 "seat": str(row["Seat No"]),
                 "name": str(row["Name"]),
+                "college": str(row.get("College", "")),
+                "programme": str(row.get("Programme", "")),
+                "session": str(row.get("Session", "")),
                 "sgpa": str(row["SGPA Str"]),
                 "sgpa_num": float(row["SGPA"]),
                 "perc_num": float(row["Percentage"]),
@@ -423,29 +610,40 @@ if uploaded_files:
 
         # Sort and assign independent branch ranks
         streams_list = []
-        for s_name, rows in stream_map.items():
+        for s_name, rows in sorted(stream_map.items(), key=lambda kv: len(kv[1]), reverse=True):
             rows.sort(key=lambda x: (x["sgpa_num"], x["perc_num"]), reverse=True)
             for i, r in enumerate(rows, 1):
                 r["branch_rank"] = i
             valid_s = [r["sgpa_num"] for r in rows if r["sgpa_num"] >= 0]
+            valid_p = [r["perc_num"] for r in rows if r["perc_num"] > 0]
+            passed_cnt = sum(1 for r in rows if "PASS" in r["status"])
+            topper_name = rows[0]["name"] if rows else "-"
             streams_list.append({
                 "name": s_name,
                 "count": len(rows),
-                "passed": sum(1 for r in rows if "PASS" in r["status"]),
+                "passed": passed_cnt,
+                "pass_rate": f"{round((passed_cnt / len(rows)) * 100, 1)}%" if rows else "0%",
                 "top_sgpa": f"{max(valid_s):.2f}" if valid_s else "N/A",
                 "avg_sgpa": f"{(sum(valid_s)/len(valid_s)):.2f}" if valid_s else "N/A",
+                "top_perc": f"{max(valid_p):.2f}%" if valid_p else "N/A",
+                "avg_perc": f"{(sum(valid_p)/len(valid_p)):.2f}%" if valid_p else "N/A",
+                "topper": topper_name,
                 "rows": rows
             })
 
         # Quick Summary KPIs (Combined)
         total_stu = len(overall_payload)
         passed_stu = sum(1 for r in overall_payload if "PASS" in r["status"])
-        valid_sgpas = [float(r["sgpa"]) for r in overall_payload if r["sgpa"] not in ["N/A", ""]]
-        top_sgpa = f"{max(valid_sgpas):.2f}" if valid_sgpas else "N/A"
-        avg_sgpa = f"{(sum(valid_sgpas)/len(valid_sgpas)):.2f}" if valid_sgpas else "N/A"
+        valid_sgpas = [r["sgpa_num"] for r in overall_payload if r["sgpa_num"] >= 0]
+        valid_percs = [r["perc_num"] for r in overall_payload if r["perc_num"] > 0]
+        top_metric = f"{max(valid_sgpas):.2f}" if (has_sgpa and valid_sgpas) else (f"{max(valid_percs):.2f}%" if valid_percs else "N/A")
+        avg_metric = f"{(sum(valid_sgpas)/len(valid_sgpas)):.2f}" if (has_sgpa and valid_sgpas) else (f"{(sum(valid_percs)/len(valid_percs)):.2f}%" if valid_percs else "N/A")
+        metric_label_top = "Top SGPA" if has_sgpa else "Top Percentage"
+        metric_label_avg = "Avg SGPA" if has_sgpa else "Avg Percentage"
 
         overall_json = json.dumps(overall_payload)
         streams_json = json.dumps(streams_list)
+        has_sgpa_js = "true" if has_sgpa else "false"
 
         html_template = f"""<!DOCTYPE html>
         <html lang="en">
@@ -492,6 +690,26 @@ if uploaded_files:
                     border-color: #94a3b8;
                     background: #f1f5f9;
                 }}
+                .filter-pill.active {{
+                    background: #1d4ed8;
+                    color: #ffffff;
+                    border-color: #1d4ed8;
+                }}
+                .raw-fallback table {{
+                    width: 100%;
+                    border-collapse: collapse;
+                    font-size: 11px;
+                }}
+                .raw-fallback th, .raw-fallback td {{
+                    border: 1px solid #e2e8f0;
+                    padding: 6px 8px;
+                    text-align: left;
+                }}
+                .raw-fallback th {{
+                    background: #f8fafc;
+                    font-weight: 700;
+                    color: #334155;
+                }}
                 .no-scrollbar::-webkit-scrollbar {{ display: none; }}
                 .no-scrollbar {{ -ms-overflow-style: none; scrollbar-width: none; }}
             </style>
@@ -508,10 +726,10 @@ if uploaded_files:
                         <div>
                             <div class="inline-flex items-center gap-2 text-[11px] font-semibold uppercase tracking-[0.14em] text-slate-500 mb-1.5">
                                 <span class="w-1.5 h-1.5 rounded-full bg-emerald-500"></span>
-                                MKBU &middot; Branch &amp; Stream Merit System
+                                MKBU &middot; Smart Branch Intelligence Engine
                             </div>
                             <h1 class="text-xl sm:text-3xl font-extrabold tracking-tight text-slate-900">Final Merit Dashboard</h1>
-                            <p class="text-xs sm:text-sm text-slate-500 mt-1">Stream-wise rankings with instant marksheet preview &amp; combined merit list</p>
+                            <p class="text-xs sm:text-sm text-slate-500 mt-1">Auto-classified branch tabs, instant provisional marksheet viewer &amp; combined leaderboard</p>
                         </div>
                         <div class="text-left sm:text-right shrink-0">
                             <div class="text-[10px] font-semibold uppercase tracking-[0.14em] text-slate-400">Published By</div>
@@ -530,27 +748,35 @@ if uploaded_files:
                             <div class="text-lg sm:text-2xl font-extrabold text-emerald-700 font-mono-num mt-0.5" id="kpiPassed">{passed_stu}</div>
                         </div>
                         <div class="border border-slate-200 rounded-xl p-3 bg-slate-50/70">
-                            <div class="text-[10px] font-semibold uppercase tracking-wider text-slate-500">Top SGPA</div>
-                            <div class="text-lg sm:text-2xl font-extrabold text-blue-700 font-mono-num mt-0.5" id="kpiTop">{top_sgpa}</div>
+                            <div class="text-[10px] font-semibold uppercase tracking-wider text-slate-500">{metric_label_top}</div>
+                            <div class="text-lg sm:text-2xl font-extrabold text-blue-700 font-mono-num mt-0.5" id="kpiTop">{top_metric}</div>
                         </div>
                         <div class="border border-slate-200 rounded-xl p-3 bg-slate-50/70">
-                            <div class="text-[10px] font-semibold uppercase tracking-wider text-slate-500">Avg SGPA</div>
-                            <div class="text-lg sm:text-2xl font-extrabold text-slate-900 font-mono-num mt-0.5" id="kpiAvg">{avg_sgpa}</div>
+                            <div class="text-[10px] font-semibold uppercase tracking-wider text-slate-500">{metric_label_avg}</div>
+                            <div class="text-lg sm:text-2xl font-extrabold text-slate-900 font-mono-num mt-0.5" id="kpiAvg">{avg_metric}</div>
                         </div>
                     </div>
 
                     <!-- TAB BAR (BRANCH-WISE TABS + COMBINED TAB AT THE END) -->
                     <div class="flex items-center gap-2 overflow-x-auto no-scrollbar pb-2 mb-4" id="tabBar"></div>
 
-                    <!-- SEARCH & ACTION BAR -->
-                    <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-4">
-                        <div class="relative flex-1 max-w-sm">
-                            <i class="fas fa-search text-slate-400 text-xs absolute left-3 top-1/2 -translate-y-1/2"></i>
-                            <input id="searchInput" type="text" oninput="renderActiveView()" placeholder="Search seat no or student name..." class="w-full pl-8 pr-3 py-2 text-xs border border-slate-200 rounded-lg bg-white focus:outline-none focus:border-slate-900 transition">
+                    <!-- SEARCH, STATUS FILTER & ACTION BAR -->
+                    <div class="flex flex-col lg:flex-row lg:items-center justify-between gap-3 mb-4">
+                        <div class="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 flex-1">
+                            <div class="relative flex-1 max-w-xs">
+                                <i class="fas fa-search text-slate-400 text-xs absolute left-3 top-1/2 -translate-y-1/2"></i>
+                                <input id="searchInput" type="text" oninput="renderActiveView()" placeholder="Search seat no or student name..." class="w-full pl-8 pr-3 py-2 text-xs border border-slate-200 rounded-lg bg-white focus:outline-none focus:border-slate-900 transition">
+                            </div>
+                            <div class="flex items-center gap-1.5" id="statusFilterBar">
+                                <button onclick="setStatusFilter('ALL')" data-filter="ALL" class="filter-pill active px-2.5 py-1.5 rounded-lg text-[10px] font-bold border border-slate-200 bg-white text-slate-700 transition">All</button>
+                                <button onclick="setStatusFilter('PASS')" data-filter="PASS" class="filter-pill px-2.5 py-1.5 rounded-lg text-[10px] font-bold border border-slate-200 bg-white text-slate-700 transition">Pass</button>
+                                <button onclick="setStatusFilter('FAIL')" data-filter="FAIL" class="filter-pill px-2.5 py-1.5 rounded-lg text-[10px] font-bold border border-slate-200 bg-white text-slate-700 transition">Fail / ATKT</button>
+                                <button onclick="setStatusFilter('OTHER')" data-filter="OTHER" class="filter-pill px-2.5 py-1.5 rounded-lg text-[10px] font-bold border border-slate-200 bg-white text-slate-700 transition">Other</button>
+                            </div>
                         </div>
                         <div class="flex flex-wrap gap-2">
                             <button onclick="generateActivePDF()" id="pdfTabBtn" class="bg-slate-900 hover:bg-slate-800 text-white text-[11px] font-bold px-3.5 py-2 rounded-lg flex items-center gap-1.5 transition">
-                                <i class="fas fa-file-pdf"></i> Download Current PDF
+                                <i class="fas fa-file-pdf"></i> Current PDF
                             </button>
                             <button onclick="generateAllPDF()" id="pdfAllBtn" class="bg-blue-700 hover:bg-blue-800 text-white text-[11px] font-bold px-3.5 py-2 rounded-lg flex items-center gap-1.5 transition">
                                 <i class="fas fa-layer-group"></i> Full Report PDF
@@ -560,6 +786,9 @@ if uploaded_files:
                             </button>
                         </div>
                     </div>
+
+                    <!-- BRANCH COMPARISON STRIP (SHOWN IN COMBINED TAB WHEN MULTIPLE BRANCHES EXIST) -->
+                    <div id="branchSummaryStrip" class="hidden grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 mb-4"></div>
 
                     <!-- DYNAMIC VIEW CONTAINER -->
                     <div id="viewContainer" class="w-full overflow-x-auto border border-slate-200 rounded-xl bg-white"></div>
@@ -571,24 +800,33 @@ if uploaded_files:
                 </div>
             </div>
 
-            <!-- MARKSHEET MODAL (VIEW BUTTON) -->
+            <!-- CLEAN PROVISIONAL MARKSHEET MODAL -->
             <div id="marksheetModal" class="hidden fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-3 sm:p-6" onclick="if(event.target.id==='marksheetModal') closeMarksheet()">
-                <div class="bg-white border border-slate-200 rounded-2xl shadow-2xl w-full max-w-3xl max-h-[88vh] flex flex-col overflow-hidden">
+                <div class="bg-white border border-slate-200 rounded-2xl shadow-2xl w-full max-w-3xl max-h-[90vh] flex flex-col overflow-hidden">
                     <div class="p-4 sm:p-5 bg-slate-50 border-b border-slate-200 flex items-start justify-between gap-3">
-                        <div>
-                            <div class="text-[10px] font-bold uppercase tracking-widest text-blue-700" id="msDept">BRANCH</div>
-                            <h2 class="text-base sm:text-lg font-extrabold text-slate-900 mt-0.5" id="msName">Student Name</h2>
+                        <div class="min-w-0">
+                            <div class="flex items-center gap-2 flex-wrap">
+                                <span class="px-2 py-0.5 rounded-md bg-blue-50 text-blue-700 border border-blue-200 text-[10px] font-bold uppercase tracking-wider" id="msDept">BRANCH</span>
+                                <span class="text-[10px] font-semibold text-slate-400 uppercase tracking-wider" id="msSession"></span>
+                            </div>
+                            <h2 class="text-base sm:text-lg font-extrabold text-slate-900 mt-1 truncate" id="msName">Student Name</h2>
                             <div class="text-[11px] font-mono-num text-slate-500 mt-0.5" id="msMeta">Seat: - | Rank: -</div>
+                            <div class="text-[10px] text-slate-400 mt-0.5 truncate" id="msCollege"></div>
                         </div>
-                        <button onclick="closeMarksheet()" class="w-8 h-8 rounded-lg border border-slate-200 bg-white hover:bg-slate-100 text-slate-500 hover:text-slate-900 flex items-center justify-center transition">
-                            <i class="fas fa-times text-xs"></i>
-                        </button>
+                        <div class="flex items-center gap-2 shrink-0">
+                            <button onclick="downloadStudentMarksheetPDF()" class="px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-[10px] font-bold inline-flex items-center gap-1.5 transition">
+                                <i class="fas fa-download"></i> Save PDF
+                            </button>
+                            <button onclick="closeMarksheet()" class="w-8 h-8 rounded-lg border border-slate-200 bg-white hover:bg-slate-100 text-slate-500 hover:text-slate-900 flex items-center justify-center transition">
+                                <i class="fas fa-times text-xs"></i>
+                            </button>
+                        </div>
                     </div>
                     <div class="p-4 sm:p-5 overflow-y-auto flex-1">
                         <div class="grid grid-cols-3 gap-3 mb-4">
                             <div class="border border-slate-200 rounded-xl p-2.5 bg-slate-50/70">
-                                <div class="text-[9px] font-bold uppercase text-slate-400">SGPA</div>
-                                <div class="text-base sm:text-lg font-extrabold text-blue-700 font-mono-num" id="msSgpa">-</div>
+                                <div class="text-[9px] font-bold uppercase text-slate-400" id="msPrimaryLabel">SGPA</div>
+                                <div class="text-base sm:text-lg font-extrabold text-blue-700 font-mono-num" id="msPrimaryVal">-</div>
                             </div>
                             <div class="border border-slate-200 rounded-xl p-2.5 bg-slate-50/70">
                                 <div class="text-[9px] font-bold uppercase text-slate-400">Total Marks</div>
@@ -599,7 +837,9 @@ if uploaded_files:
                                 <div class="mt-0.5" id="msStatus">-</div>
                             </div>
                         </div>
-                        <div class="border border-slate-200 rounded-xl overflow-x-auto">
+
+                        <!-- STRUCTURED SUBJECT TABLE CONTAINER -->
+                        <div id="msStructuredWrap" class="border border-slate-200 rounded-xl overflow-x-auto">
                             <table class="w-full text-left border-collapse">
                                 <thead>
                                     <tr class="bg-slate-50 border-b border-slate-200 text-[9px] sm:text-[10px] font-bold uppercase tracking-wider text-slate-500">
@@ -608,13 +848,16 @@ if uploaded_files:
                                         <th class="p-2.5 text-center">Marks</th>
                                         <th class="p-2.5 text-center">%</th>
                                         <th class="p-2.5 text-center">Grade</th>
-                                        <th class="p-2.5 text-center">GP</th>
-                                        <th class="p-2.5 text-center">CP</th>
+                                        <th class="p-2.5 text-center" id="msGpHead">GP</th>
+                                        <th class="p-2.5 text-center" id="msCpHead">CP</th>
                                     </tr>
                                 </thead>
                                 <tbody id="msBody"></tbody>
                             </table>
                         </div>
+
+                        <!-- CLEAN SANITIZED FALLBACK CONTAINER (OUTSIDE TABLE SO LAYOUT NEVER BREAKS) -->
+                        <div id="msFallbackWrap" class="hidden border border-slate-200 rounded-xl p-3 overflow-x-auto raw-fallback bg-white"></div>
                     </div>
                 </div>
             </div>
@@ -623,8 +866,11 @@ if uploaded_files:
                 const overallData = {overall_json};
                 const streamsData = {streams_json};
                 const csvBase64 = "{csv_b64}";
-                // Default to first branch tab if available, otherwise combined
+                const hasSgpa = {has_sgpa_js};
+
                 let activeTab = streamsData.length > 0 ? 'stream_0' : 'combined';
+                let activeStatusFilter = 'ALL';
+                let activeModalStudent = null;
 
                 function buildTabs() {{
                     const bar = document.getElementById('tabBar');
@@ -649,6 +895,14 @@ if uploaded_files:
                     renderActiveView();
                 }}
 
+                function setStatusFilter(f) {{
+                    activeStatusFilter = f;
+                    document.querySelectorAll('.filter-pill').forEach(btn => {{
+                        btn.classList.toggle('active', btn.dataset.filter === f);
+                    }});
+                    renderActiveView();
+                }}
+
                 function statusPill(st) {{
                     const u = (st || '').toUpperCase();
                     if (u.includes('PASS')) return `<span class="px-2 py-0.5 rounded-full text-[9px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200">${{u}}</span>`;
@@ -666,35 +920,88 @@ if uploaded_files:
                 function openMarksheet(seatNo) {{
                     const stu = overallData.find(s => s.seat === seatNo);
                     if (!stu) return;
+                    activeModalStudent = stu;
+
                     document.getElementById('msDept').textContent = stu.dept;
+                    document.getElementById('msSession').textContent = stu.session || stu.programme || '';
                     document.getElementById('msName').textContent = stu.name;
                     document.getElementById('msMeta').textContent = `Seat: ${{stu.seat}}  |  Overall Rank: #${{stu.rank}}`;
-                    document.getElementById('msSgpa').textContent = stu.sgpa;
-                    document.getElementById('msMarks').textContent = `${{stu.marks}} (${{stu.perc}})`;
+                    document.getElementById('msCollege').textContent = stu.college || '';
+
+                    const stuHasSgpa = stu.sgpa && stu.sgpa !== 'N/A';
+                    document.getElementById('msPrimaryLabel').textContent = stuHasSgpa ? 'SGPA' : 'Percentage';
+                    document.getElementById('msPrimaryVal').textContent = stuHasSgpa ? stu.sgpa : stu.perc;
+                    document.getElementById('msMarks').textContent = stuHasSgpa ? `${{stu.marks}} (${{stu.perc}})` : stu.marks;
                     document.getElementById('msStatus').innerHTML = statusPill(stu.status);
 
+                    const structWrap = document.getElementById('msStructuredWrap');
+                    const fallWrap = document.getElementById('msFallbackWrap');
                     const body = document.getElementById('msBody');
+
                     if (stu.subjects && stu.subjects.length > 0) {{
+                        structWrap.classList.remove('hidden');
+                        fallWrap.classList.add('hidden');
+                        const showGpCp = stu.subjects.some(s => s.gp !== '-' || s.cp !== '-');
+                        document.getElementById('msGpHead').style.display = showGpCp ? '' : 'none';
+                        document.getElementById('msCpHead').style.display = showGpCp ? '' : 'none';
+
                         body.innerHTML = stu.subjects.map(s => `
                             <tr class="border-b border-slate-100 last:border-0 text-[11px] hover:bg-slate-50">
                                 <td class="p-2.5 font-mono-num text-slate-500 whitespace-nowrap">${{s.code}}</td>
-                                <td class="p-2.5 font-medium text-slate-900">${{s.type ? s.type + ' - ' : ''}}${{s.name}}</td>
+                                <td class="p-2.5 font-medium text-slate-900">${{s.type ? `<span class="text-[9px] font-bold text-slate-400 uppercase mr-1">[${{s.type}}]</span>` : ''}}${{s.name}}</td>
                                 <td class="p-2.5 text-center font-mono-num font-bold text-slate-800 whitespace-nowrap">${{s.marks}}</td>
-                                <td class="p-2.5 text-center font-mono-num font-bold text-blue-700 whitespace-nowrap">${{s.pct}}%</td>
+                                <td class="p-2.5 text-center font-mono-num font-bold text-blue-700 whitespace-nowrap">${{s.pct > 0 ? s.pct + '%' : '-'}}</td>
                                 <td class="p-2.5 text-center font-bold whitespace-nowrap">${{s.grade}}</td>
-                                <td class="p-2.5 text-center font-mono-num text-slate-600 whitespace-nowrap">${{s.gp}}</td>
-                                <td class="p-2.5 text-center font-mono-num text-slate-600 whitespace-nowrap">${{s.cp}}</td>
+                                ${{showGpCp ? `<td class="p-2.5 text-center font-mono-num text-slate-600 whitespace-nowrap">${{s.gp}}</td><td class="p-2.5 text-center font-mono-num text-slate-600 whitespace-nowrap">${{s.cp}}</td>` : ''}}
                             </tr>`).join('');
                     }} else if (stu.raw_html) {{
-                        body.innerHTML = `<tr><td colspan="7" class="p-3 overflow-x-auto text-[10px] [&_table]:w-full [&_table]:border-collapse [&_td]:border [&_td]:border-slate-200 [&_td]:p-1.5 [&_th]:border [&_th]:border-slate-200 [&_th]:p-1.5 [&_th]:bg-slate-50">${{stu.raw_html}}</td></tr>`;
+                        structWrap.classList.add('hidden');
+                        fallWrap.classList.remove('hidden');
+                        fallWrap.innerHTML = stu.raw_html;
                     }} else {{
-                        body.innerHTML = `<tr><td colspan="7" class="p-6 text-center text-xs text-slate-400">Detailed subject breakdown not available for this marksheet.</td></tr>`;
+                        structWrap.classList.remove('hidden');
+                        fallWrap.classList.add('hidden');
+                        body.innerHTML = `<tr><td colspan="7" class="p-6 text-center text-xs text-slate-400">Detailed subject breakdown was not returned by MKBU for this seat number.</td></tr>`;
                     }}
+
                     document.getElementById('marksheetModal').classList.remove('hidden');
                 }}
 
                 function closeMarksheet() {{
                     document.getElementById('marksheetModal').classList.add('hidden');
+                }}
+
+                function downloadStudentMarksheetPDF() {{
+                    if (!activeModalStudent) return;
+                    const stu = activeModalStudent;
+                    const {{ jsPDF }} = window.jspdf;
+                    const doc = new jsPDF({{ orientation: 'portrait', unit: 'mm', format: 'a4' }});
+
+                    doc.setFont('helvetica', 'bold');
+                    doc.setFontSize(14);
+                    doc.setTextColor(15, 23, 42);
+                    doc.text('PROVISIONAL MARKSHEET SUMMARY', 10, 16);
+                    doc.setFontSize(9);
+                    doc.setTextColor(71, 85, 105);
+                    doc.text(`Student: ${{stu.name}}`, 10, 23);
+                    doc.text(`Seat No: ${{stu.seat}}   |   Branch: ${{stu.dept}}   |   Overall Rank: #${{stu.rank}}`, 10, 28);
+                    doc.text(`Marks: ${{stu.marks}}   |   Percentage: ${{stu.perc}}   |   SGPA: ${{stu.sgpa}}   |   Result: ${{stu.status}}`, 10, 33);
+
+                    if (stu.subjects && stu.subjects.length > 0) {{
+                        doc.autoTable({{
+                            startY: 39,
+                            margin: {{ top: 15, bottom: 20, left: 10, right: 10 }},
+                            head: [['CODE', 'SUBJECT', 'MARKS', '%', 'GRADE', 'GP', 'CP']],
+                            body: stu.subjects.map(s => [
+                                s.code, (s.type ? `[${{s.type}}] ` : '') + s.name, s.marks, s.pct > 0 ? s.pct + '%' : '-', s.grade, String(s.gp), String(s.cp)
+                            ]),
+                            theme: 'grid',
+                            headStyles: {{ fillColor: [15, 23, 42], fontSize: 7.5 }},
+                            styles: {{ fontSize: 7.5, cellPadding: 2.2, overflow: 'linebreak' }}
+                        }});
+                    }}
+                    decoratePages(doc);
+                    doc.save(`Marksheet_${{stu.seat}}_${{stu.name.replace(/\\s+/g, '_').slice(0, 20)}}.pdf`);
                 }}
 
                 function updateKPIs(total, passed, top, avg) {{
@@ -707,6 +1014,7 @@ if uploaded_files:
                 function renderActiveView() {{
                     const q = (document.getElementById('searchInput').value || '').toLowerCase().trim();
                     const container = document.getElementById('viewContainer');
+                    const summaryStrip = document.getElementById('branchSummaryStrip');
 
                     let dataRows = [];
                     let isCombined = (activeTab === 'combined');
@@ -714,20 +1022,42 @@ if uploaded_files:
 
                     if (isCombined) {{
                         dataRows = overallData;
-                        updateKPIs('{total_stu}', '{passed_stu}', '{top_sgpa}', '{avg_sgpa}');
+                        updateKPIs('{total_stu}', '{passed_stu}', '{top_metric}', '{avg_metric}');
+                        if (streamsData.length > 1) {{
+                            summaryStrip.classList.remove('hidden');
+                            summaryStrip.innerHTML = streamsData.map((st, i) => `
+                                <div onclick="switchTab('stream_${{i}}')" class="cursor-pointer border border-slate-200 hover:border-slate-900 rounded-xl p-3 bg-slate-50/70 transition">
+                                    <div class="flex items-center justify-between">
+                                        <span class="text-xs font-extrabold text-slate-900">${{st.name}}</span>
+                                        <span class="text-[10px] font-bold text-emerald-700 bg-emerald-50 border border-emerald-200 px-1.5 py-0.5 rounded-full">${{st.pass_rate}} Pass</span>
+                                    </div>
+                                    <div class="text-[10px] text-slate-500 mt-1 truncate">Topper: <strong class="text-slate-800">${{st.topper}}</strong></div>
+                                    <div class="flex items-center justify-between text-[10px] font-mono-num text-slate-500 mt-1.5 pt-1.5 border-t border-slate-200/70">
+                                        <span>${{st.count}} Students</span>
+                                        <span class="font-bold text-blue-700">Top: ${{hasSgpa ? st.top_sgpa : st.top_perc}}</span>
+                                    </div>
+                                </div>`).join('');
+                        }} else {{
+                            summaryStrip.classList.add('hidden');
+                        }}
                     }} else {{
+                        summaryStrip.classList.add('hidden');
                         const idx = parseInt(activeTab.replace('stream_', ''), 10);
                         const st = streamsData[idx];
                         dataRows = st.rows;
                         heading = `${{st.name}} Branch Merit List`;
-                        updateKPIs(st.count, st.passed, st.top_sgpa, st.avg_sgpa);
+                        updateKPIs(st.count, st.passed, hasSgpa ? st.top_sgpa : st.top_perc, hasSgpa ? st.avg_sgpa : st.avg_perc);
                     }}
 
-                    const filtered = dataRows.filter(r =>
-                        r.name.toLowerCase().includes(q) ||
-                        r.seat.toLowerCase().includes(q) ||
-                        r.dept.toLowerCase().includes(q)
-                    );
+                    const filtered = dataRows.filter(r => {{
+                        const matchesQuery = r.name.toLowerCase().includes(q) || r.seat.toLowerCase().includes(q) || r.dept.toLowerCase().includes(q);
+                        if (!matchesQuery) return false;
+                        const u = (r.status || '').toUpperCase();
+                        if (activeStatusFilter === 'PASS') return u.includes('PASS');
+                        if (activeStatusFilter === 'FAIL') return u.includes('FAIL') || u.includes('ATKT');
+                        if (activeStatusFilter === 'OTHER') return !u.includes('PASS') && !u.includes('FAIL') && !u.includes('ATKT');
+                        return true;
+                    }});
 
                     const rowsHtml = filtered.map(r => `
                         <tr class="hover:bg-slate-50 transition-colors border-b border-slate-100 last:border-0">
@@ -735,9 +1065,9 @@ if uploaded_files:
                             <td class="p-2.5 text-xs font-mono-num text-slate-500 whitespace-nowrap">${{r.seat}}</td>
                             <td class="p-2.5 text-xs font-semibold text-slate-900">${{r.name}}</td>
                             <td class="p-2.5 text-[10px] font-semibold text-slate-600 whitespace-nowrap">${{r.dept}}</td>
-                            <td class="p-2.5 text-xs font-extrabold text-blue-700 font-mono-num text-center whitespace-nowrap">${{r.sgpa}}</td>
+                            ${{hasSgpa ? `<td class="p-2.5 text-xs font-extrabold text-blue-700 font-mono-num text-center whitespace-nowrap">${{r.sgpa}}</td>` : ''}}
                             <td class="p-2.5 text-xs font-mono-num text-slate-700 text-center whitespace-nowrap">${{r.marks}}</td>
-                            <td class="p-2.5 text-xs font-bold text-slate-900 font-mono-num text-center whitespace-nowrap">${{r.perc}}</td>
+                            <td class="p-2.5 text-xs font-bold ${{hasSgpa ? 'text-slate-900' : 'text-blue-700'}} font-mono-num text-center whitespace-nowrap">${{r.perc}}</td>
                             <td class="p-2.5 text-center whitespace-nowrap">${{statusPill(r.status)}}</td>
                             <td class="p-2.5 text-center whitespace-nowrap">
                                 <button onclick="openMarksheet('${{r.seat}}')" class="px-2.5 py-1 rounded-md border border-slate-200 bg-white hover:bg-slate-900 hover:text-white hover:border-slate-900 text-[10px] font-bold text-slate-700 transition inline-flex items-center gap-1">
@@ -758,14 +1088,14 @@ if uploaded_files:
                                     <th class="p-2.5">Seat No</th>
                                     <th class="p-2.5">Student Name</th>
                                     <th class="p-2.5">Stream</th>
-                                    <th class="p-2.5 text-center">SGPA</th>
+                                    ${{hasSgpa ? '<th class="p-2.5 text-center">SGPA</th>' : ''}}
                                     <th class="p-2.5 text-center">Marks</th>
                                     <th class="p-2.5 text-center">%</th>
                                     <th class="p-2.5 text-center">Result</th>
                                     <th class="p-2.5 text-center">Marksheet</th>
                                 </tr>
                             </thead>
-                            <tbody>${{rowsHtml || '<tr><td colspan="9" class="p-6 text-center text-xs text-slate-400">No matching students.</td></tr>'}}</tbody>
+                            <tbody>${{rowsHtml || `<tr><td colspan="${{hasSgpa ? 9 : 8}}" class="p-6 text-center text-xs text-slate-400">No matching students.</td></tr>`}}</tbody>
                         </table>`;
                 }}
 
@@ -826,29 +1156,29 @@ if uploaded_files:
                     doc.text(title, 10, 16);
                     doc.setFontSize(8.5);
                     doc.setTextColor(100, 116, 139);
-                    doc.text('Sorted by SGPA & Total Percentage | ATOM ACADEMY', 10, 22);
+                    doc.text(hasSgpa ? 'Sorted by SGPA & Total Percentage | ATOM ACADEMY' : 'Sorted by Highest Percentage | ATOM ACADEMY', 10, 22);
+
+                    const headCols = hasSgpa
+                        ? [['RANK', 'SEAT NO', 'STUDENT NAME', 'STREAM', 'SGPA', 'MARKS', '%', 'RESULT']]
+                        : [['RANK', 'SEAT NO', 'STUDENT NAME', 'STREAM', 'MARKS', '%', 'RESULT']];
+
+                    const bodyRows = rows.map(r => {{
+                        const rk = isCombined ? r.rank : r.branch_rank;
+                        const rkStr = rk <= 3 ? String(rk) : '#' + rk;
+                        return hasSgpa
+                            ? [rkStr, r.seat, r.name, r.dept, r.sgpa, r.marks, r.perc, r.status]
+                            : [rkStr, r.seat, r.name, r.dept, r.marks, r.perc, r.status];
+                    }});
+
                     doc.autoTable({{
                         startY: 27,
                         margin: {{ top: 15, bottom: 20, left: 10, right: 10 }},
-                        head: [['RANK', 'SEAT NO', 'STUDENT NAME', 'STREAM', 'SGPA', 'MARKS', '%', 'RESULT']],
-                        body: rows.map(r => [
-                            (isCombined ? r.rank : r.branch_rank) <= 3 ? String(isCombined ? r.rank : r.branch_rank) : '#' + (isCombined ? r.rank : r.branch_rank),
-                            r.seat, r.name, r.dept, r.sgpa, r.marks, r.perc, r.status
-                        ]),
+                        head: headCols,
+                        body: bodyRows,
                         theme: 'grid',
                         rowPageBreak: 'avoid',
                         headStyles: {{ fillColor: [15, 23, 42], fontSize: 7.5 }},
-                        styles: {{ fontSize: 7.5, cellPadding: 2.2, overflow: 'linebreak' }},
-                        columnStyles: {{
-                            0: {{ cellWidth: 12, halign: 'center' }},
-                            1: {{ cellWidth: 20 }},
-                            2: {{ cellWidth: 58, fontStyle: 'bold' }},
-                            3: {{ cellWidth: 18, halign: 'center' }},
-                            4: {{ cellWidth: 16, halign: 'center', fontStyle: 'bold', textColor: [29, 78, 216] }},
-                            5: {{ cellWidth: 22, halign: 'center' }},
-                            6: {{ cellWidth: 22, halign: 'center' }},
-                            7: {{ cellWidth: 22, halign: 'center', fontSize: 7 }}
-                        }}
+                        styles: {{ fontSize: 7.5, cellPadding: 2.2, overflow: 'linebreak' }}
                     }});
                     decoratePages(doc);
                     doc.save(filename);
@@ -857,6 +1187,10 @@ if uploaded_files:
                 function generateAllPDF() {{
                     const {{ jsPDF }} = window.jspdf;
                     const doc = new jsPDF({{ orientation: 'portrait', unit: 'mm', format: 'a4' }});
+                    const branchHead = hasSgpa
+                        ? [['RANK', 'SEAT NO', 'STUDENT NAME', 'SGPA', 'MARKS', '%', 'RESULT']]
+                        : [['RANK', 'SEAT NO', 'STUDENT NAME', 'MARKS', '%', 'RESULT']];
+
                     streamsData.forEach((st, idx) => {{
                         if (idx > 0) doc.addPage();
                         doc.setFont('helvetica', 'bold');
@@ -865,12 +1199,17 @@ if uploaded_files:
                         doc.text(`${{st.name.toUpperCase()}} BRANCH MERIT LIST`, 10, 16);
                         doc.setFontSize(8);
                         doc.setTextColor(100, 116, 139);
-                        doc.text(`Students: ${{st.count}} | Top SGPA: ${{st.top_sgpa}} | Avg SGPA: ${{st.avg_sgpa}}`, 10, 21);
+                        doc.text(`Students: ${{st.count}} | Pass Rate: ${{st.pass_rate}} | Top: ${{hasSgpa ? st.top_sgpa : st.top_perc}} | Avg: ${{hasSgpa ? st.avg_sgpa : st.avg_perc}}`, 10, 21);
                         doc.autoTable({{
                             startY: 26,
                             margin: {{ top: 15, bottom: 20, left: 10, right: 10 }},
-                            head: [['RANK', 'SEAT NO', 'STUDENT NAME', 'SGPA', 'MARKS', '%', 'RESULT']],
-                            body: st.rows.map(r => [r.branch_rank <= 3 ? String(r.branch_rank) : '#' + r.branch_rank, r.seat, r.name, r.sgpa, r.marks, r.perc, r.status]),
+                            head: branchHead,
+                            body: st.rows.map(r => {{
+                                const rk = r.branch_rank <= 3 ? String(r.branch_rank) : '#' + r.branch_rank;
+                                return hasSgpa
+                                    ? [rk, r.seat, r.name, r.sgpa, r.marks, r.perc, r.status]
+                                    : [rk, r.seat, r.name, r.marks, r.perc, r.status];
+                            }}),
                             theme: 'grid',
                             rowPageBreak: 'avoid',
                             headStyles: {{ fillColor: [29, 78, 216], fontSize: 7.5 }},
@@ -885,8 +1224,15 @@ if uploaded_files:
                     doc.autoTable({{
                         startY: 22,
                         margin: {{ top: 15, bottom: 20, left: 10, right: 10 }},
-                        head: [['RANK', 'SEAT NO', 'STUDENT NAME', 'STREAM', 'SGPA', 'MARKS', '%', 'RESULT']],
-                        body: overallData.map(r => [r.rank <= 3 ? String(r.rank) : '#' + r.rank, r.seat, r.name, r.dept, r.sgpa, r.marks, r.perc, r.status]),
+                        head: hasSgpa
+                            ? [['RANK', 'SEAT NO', 'STUDENT NAME', 'STREAM', 'SGPA', 'MARKS', '%', 'RESULT']]
+                            : [['RANK', 'SEAT NO', 'STUDENT NAME', 'STREAM', 'MARKS', '%', 'RESULT']],
+                        body: overallData.map(r => {{
+                            const rk = r.rank <= 3 ? String(r.rank) : '#' + r.rank;
+                            return hasSgpa
+                                ? [rk, r.seat, r.name, r.dept, r.sgpa, r.marks, r.perc, r.status]
+                                : [rk, r.seat, r.name, r.dept, r.marks, r.perc, r.status];
+                        }}),
                         theme: 'grid',
                         rowPageBreak: 'avoid',
                         headStyles: {{ fillColor: [15, 23, 42], fontSize: 7.5 }},
