@@ -428,28 +428,38 @@ if uploaded_files:
                                     if re.match(r'^(PASS|FAIL|ATKT|AB|ABSENT|EXEMPT|[A-FO][+\-]?|P)$', last_cell):
                                         sub_grade = last_cell
 
-                                    # Strategy 1: Find the LAST "Max/Min" cell (e.g. "100/40" or "80/32") and read the very next numeric cell as Obtained
+                                    # Strategy 1: Inspect the LAST "a / b" pair in the row
+                                    # - If a <= b (e.g. "81/100", "55/70", "70/70") -> CBCS "Obtained / Max" format!
+                                    # - If a > b  (e.g. "100/40", "70/28")         -> "Max / Min" format, obtained is in the next cell.
                                     last_pair_idx = -1
+                                    last_a, last_b = 0, 0
                                     for idx_nc, nc in enumerate(numeric_cells):
-                                        if re.search(r'\d+\s*/\s*\d+', nc):
+                                        p_nums = re.findall(r'(\d+)\s*/\s*(\d+)', nc)
+                                        if p_nums:
                                             last_pair_idx = idx_nc
-                                            p_nums = re.findall(r'(\d+)\s*/\s*(\d+)', nc)
-                                            if p_nums:
-                                                sub_max = int(p_nums[-1][0])
+                                            last_a = int(p_nums[-1][0])
+                                            last_b = int(p_nums[-1][1])
 
                                     found_obt = False
-                                    if last_pair_idx != -1:
-                                        # Check if obtained marks are in the cell right after the last Max/Min pair
-                                        for next_nc in numeric_cells[last_pair_idx + 1:]:
-                                            m_val = re.search(r'\b(\d+(?:\.\d+)?)\b', next_nc)
-                                            if m_val and not re.search(r'/', next_nc):
-                                                cand = float(m_val.group(1))
-                                                if sub_max == 0 or cand <= sub_max:
-                                                    sub_obt = int(round(cand))
-                                                    found_obt = True
-                                                    break
+                                    if last_pair_idx != -1 and last_b > 0:
+                                        if last_a <= last_b:
+                                            # Direct CBCS "Obtained / Max" (e.g., 81 / 100, 55 / 70)
+                                            sub_obt = last_a
+                                            sub_max = last_b
+                                            found_obt = True
+                                        else:
+                                            # "Max / Min" format (e.g., 70 / 28) -> look for Obtained in subsequent cells
+                                            sub_max = last_a
+                                            for next_nc in numeric_cells[last_pair_idx + 1:]:
+                                                m_val = re.search(r'\b(\d+(?:\.\d+)?)\b', next_nc)
+                                                if m_val and '/' not in next_nc:
+                                                    cand = float(m_val.group(1))
+                                                    if cand <= sub_max:
+                                                        sub_obt = int(round(cand))
+                                                        found_obt = True
+                                                        break
 
-                                    # Strategy 2: Fallback if no "Max/Min" pair exists in CBCS row
+                                    # Strategy 2: Fallback if no "a / b" pair exists in CBCS row
                                     if not found_obt:
                                         clean_nums = []
                                         for nc in numeric_cells:
@@ -458,7 +468,7 @@ if uploaded_files:
                                                 if m_num:
                                                     clean_nums.append(float(m_num.group(1)))
                                         if sub_max == 0 and len(clean_nums) >= 2:
-                                            for c_max in (100, 80, 70, 60, 50, 40, 30):
+                                            for c_max in (100, 80, 75, 70, 60, 50, 40, 30):
                                                 if float(c_max) in clean_nums:
                                                     sub_max = c_max
                                                     break
@@ -468,9 +478,6 @@ if uploaded_files:
                                                 sub_obt = valid_scores[-1] if valid_scores else (sub_max if float(sub_max) in clean_nums else int(round(clean_nums[-1])))
                                             else:
                                                 sub_obt = int(round(clean_nums[-1]))
-
-                                    if sub_max > 0 and sub_obt > sub_max and pair_matches:
-                                        sub_max = max(int(p[0]) for p in pair_matches)
 
                                     if sub_max > 0 and sub_obt >= 0:
                                         sub_pct = round((sub_obt / sub_max) * 100, 2)
