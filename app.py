@@ -355,29 +355,48 @@ if uploaded_files:
                                         marks_string = f"{total_obtained} / {total_max}"
                                 continue
 
-                            # Parse Individual Subject Row (starts with 4-6 digit Subject Code, or code in col 1)
+                            # Parse Individual Subject Row (supports NEP + all CBCS layouts)
                             code_idx = -1
+                            merged_code = None
+                            merged_name = None
+
                             if re.match(r'^\d{4,6}$', tds[0]):
                                 code_idx = 0
                             elif len(tds) > 1 and re.match(r'^\d{4,6}$', tds[1]):
                                 code_idx = 1
+                            else:
+                                # Handle CBCS rows where code & subject name are in the same cell (e.g. "22881-Organic Chemistry-III")
+                                for ci in (0, 1):
+                                    if ci < len(tds):
+                                        m_merged = re.match(r'^(\d{4,6})\s*[-–:]\s*(.+)$', tds[ci])
+                                        if m_merged:
+                                            code_idx = ci
+                                            merged_code = m_merged.group(1)
+                                            merged_name = m_merged.group(2).strip()
+                                            break
 
-                            if code_idx != -1 and len(tds) >= code_idx + 5:
-                                sub_code = tds[code_idx]
-                                rest = tds[code_idx + 1:]
-
-                                # Detect whether NEP (has Subject Type like Major-I, Minor-I) or CBCS (Subject Name directly)
-                                if len(rest) >= 9 and re.match(r'^(Major|Minor|MDC|AEC|SEC|IKS|VAC|Core|Elective|DSC|DSE|GE|FC)', rest[0], re.IGNORECASE):
-                                    sub_type = rest[0]
-                                    sub_name = rest[1]
-                                    numeric_cells = rest[2:]
-                                else:
+                            if code_idx != -1 and len(tds) >= code_idx + 3:
+                                if merged_code is not None:
+                                    sub_code = merged_code
                                     sub_type = ""
-                                    sub_name = rest[0]
-                                    numeric_cells = rest[1:]
+                                    sub_name = merged_name
+                                    numeric_cells = tds[code_idx + 1:]
+                                else:
+                                    sub_code = tds[code_idx]
+                                    rest = tds[code_idx + 1:]
+
+                                    # Detect whether NEP (has Subject Type like Major-I, Minor-I) or CBCS (Subject Name directly)
+                                    if len(rest) >= 9 and re.match(r'^(Major|Minor|MDC|AEC|SEC|IKS|VAC|Core|Elective|DSC|DSE|GE|FC)', rest[0], re.IGNORECASE):
+                                        sub_type = rest[0]
+                                        sub_name = rest[1]
+                                        numeric_cells = rest[2:]
+                                    else:
+                                        sub_type = ""
+                                        sub_name = rest[0]
+                                        numeric_cells = rest[1:]
 
                                 # Skip header/garbage rows
-                                if not sub_name or "SUBJECT NAME" in sub_name.upper():
+                                if not sub_name or "SUBJECT NAME" in sub_name.upper() or "GRAND TOTAL" in sub_name.upper():
                                     continue
 
                                 pair_matches = re.findall(r'(\d+)\s*/\s*(\d+)', " ".join(numeric_cells))
@@ -388,7 +407,7 @@ if uploaded_files:
                                 sub_gp = "-"
                                 sub_cp = "-"
 
-                                # Case A: NEP format (usually >= 9 numeric cells: credit, cce max/min, cce obt, see max/min, see obt, tot max/min, tot obt, %, grade, gp, cp)
+                                # Case A: NEP format (credit, cce max/min, cce obt, see max/min, see obt, tot max/min, tot obt, %, grade, gp, cp)
                                 if len(numeric_cells) >= 8 and re.match(r'^[A-FO][+\-]?$|^P$|^AB$', numeric_cells[-3].strip(), re.IGNORECASE):
                                     try:
                                         obt_m = re.findall(r'\d+', numeric_cells[-5])
@@ -403,42 +422,55 @@ if uploaded_files:
                                     except Exception:
                                         pass
                                 else:
-                                    # Case B: CBCS / Percentage format (e.g., Internal, External, Total, Max/Min, Result/Grade)
-                                    # Check if last cell is a Grade/Status like PASS, FAIL, A, B+, AB
-                                    last_cell = numeric_cells[-1].strip().upper()
-                                    if re.match(r'^(PASS|FAIL|ATKT|AB|ABSENT|[A-FO][+\-]?|P)$', last_cell):
+                                    # Case B: CBCS / Percentage format
+                                    # Check if last cell is a Grade/Status (PASS, FAIL, ATKT, AB, A+, etc.)
+                                    last_cell = numeric_cells[-1].strip().upper() if numeric_cells else ""
+                                    if re.match(r'^(PASS|FAIL|ATKT|AB|ABSENT|EXEMPT|[A-FO][+\-]?|P)$', last_cell):
                                         sub_grade = last_cell
 
-                                    # Extract marks from cells
-                                    clean_nums = []
-                                    for nc in numeric_cells:
-                                        if '/' in nc:
-                                            parts = re.findall(r'\d+', nc)
-                                            if len(parts) >= 2 and sub_max == 0:
-                                                sub_max = int(parts[0])
-                                        else:
-                                            m_num = re.match(r'^(\d+(?:\.\d+)?)\*?$', nc.strip())
-                                            if m_num:
-                                                clean_nums.append(float(m_num.group(1)))
+                                    # Strategy 1: Find the LAST "Max/Min" cell (e.g. "100/40" or "80/32") and read the very next numeric cell as Obtained
+                                    last_pair_idx = -1
+                                    for idx_nc, nc in enumerate(numeric_cells):
+                                        if re.search(r'\d+\s*/\s*\d+', nc):
+                                            last_pair_idx = idx_nc
+                                            p_nums = re.findall(r'(\d+)\s*/\s*(\d+)', nc)
+                                            if p_nums:
+                                                sub_max = int(p_nums[-1][0])
 
-                                    if sub_max == 0 and len(clean_nums) >= 2:
-                                        # Often CBCS lists: [Max, Min, Obt] or [Int, Ext, Total]
-                                        # Heuristic: common paper max marks are 100, 80, 70, 50, 40, 30
-                                        for c_max in (100, 80, 70, 60, 50, 40, 30):
-                                            if float(c_max) in clean_nums:
-                                                sub_max = c_max
-                                                break
+                                    found_obt = False
+                                    if last_pair_idx != -1:
+                                        # Check if obtained marks are in the cell right after the last Max/Min pair
+                                        for next_nc in numeric_cells[last_pair_idx + 1:]:
+                                            m_val = re.search(r'\b(\d+(?:\.\d+)?)\b', next_nc)
+                                            if m_val and not re.search(r'/', next_nc):
+                                                cand = float(m_val.group(1))
+                                                if sub_max == 0 or cand <= sub_max:
+                                                    sub_obt = int(round(cand))
+                                                    found_obt = True
+                                                    break
 
-                                    if clean_nums:
-                                        # Obtained total is usually the largest valid score <= sub_max (or last integer <= sub_max)
-                                        if sub_max > 0:
-                                            valid_scores = [int(x) for x in clean_nums if x <= sub_max and int(x) != sub_max]
-                                            if valid_scores:
-                                                sub_obt = valid_scores[-1]
-                                            elif float(sub_max) in clean_nums:
-                                                sub_obt = sub_max
-                                        else:
-                                            sub_obt = int(clean_nums[-1])
+                                    # Strategy 2: Fallback if no "Max/Min" pair exists in CBCS row
+                                    if not found_obt:
+                                        clean_nums = []
+                                        for nc in numeric_cells:
+                                            if '/' not in nc:
+                                                m_num = re.match(r'^(\d+(?:\.\d+)?)\*?$', nc.strip())
+                                                if m_num:
+                                                    clean_nums.append(float(m_num.group(1)))
+                                        if sub_max == 0 and len(clean_nums) >= 2:
+                                            for c_max in (100, 80, 70, 60, 50, 40, 30):
+                                                if float(c_max) in clean_nums:
+                                                    sub_max = c_max
+                                                    break
+                                        if clean_nums:
+                                            if sub_max > 0:
+                                                valid_scores = [int(round(x)) for x in clean_nums if x <= sub_max and int(round(x)) != sub_max]
+                                                sub_obt = valid_scores[-1] if valid_scores else (sub_max if float(sub_max) in clean_nums else int(round(clean_nums[-1])))
+                                            else:
+                                                sub_obt = int(round(clean_nums[-1]))
+
+                                    if sub_max > 0 and sub_obt > sub_max and pair_matches:
+                                        sub_max = max(int(p[0]) for p in pair_matches)
 
                                     if sub_max > 0 and sub_obt >= 0:
                                         sub_pct = round((sub_obt / sub_max) * 100, 2)
@@ -502,23 +534,32 @@ if uploaded_files:
                         # Auto-refines each student's branch using their actual Major/Core subjects!
                         smart_course = detect_branch_from_marksheet(subjects_list, page_text, course)
 
-                        # Build a super-clean sanitized HTML fallback ONLY if structured subject rows weren't extracted
+                        # ALWAYS capture a cleanly sanitized Official Marksheet Table (works for both CBCS & NEP)
                         raw_table_html = ""
-                        if not subjects_list:
-                            # Pick the innermost table that contains marks/subjects (not the full page wrapper!)
+                        marks_tbl = None
+                        gt_cell = soup.find(lambda tag: tag.name in ['td', 'th'] and tag.text and "GRAND TOTAL" in tag.text.upper())
+                        if gt_cell:
+                            marks_tbl = gt_cell.find_parent('table')
+                        if not marks_tbl:
                             candidate_tables = [
                                 t for t in soup.find_all('table')
-                                if not t.find('table') and any(k in t.get_text(" ").upper() for k in ("SUBJECT", "GRAND TOTAL", "PAPER", "MARKS", "TOTAL"))
+                                if not t.find('table') and any(k in t.get_text(" ").upper() for k in ("SUBJECT", "GRAND TOTAL", "PAPER", "MARKS", "SGPA"))
                             ]
                             if candidate_tables:
-                                best_tbl = max(candidate_tables, key=lambda t: len(t.find_all('tr')))
-                                # Strip broken images, scripts, inline widths/styles
-                                for bad in best_tbl.find_all(['img', 'script', 'style', 'button', 'input']):
-                                    bad.decompose()
-                                for tag in best_tbl.find_all(True):
-                                    for attr in ['style', 'width', 'height', 'bgcolor', 'class', 'border']:
-                                        tag.attrs.pop(attr, None)
-                                raw_table_html = str(best_tbl)
+                                marks_tbl = max(candidate_tables, key=lambda t: len(t.find_all('tr')))
+                        if marks_tbl:
+                            tbl_copy = BeautifulSoup(str(marks_tbl), 'html.parser')
+                            for bad in tbl_copy.find_all(['img', 'script', 'style', 'button', 'input']):
+                                bad.decompose()
+                            for tag in tbl_copy.find_all(True):
+                                # Preserve colspan & rowspan so official headers align cleanly
+                                keep_attrs = {}
+                                if 'colspan' in tag.attrs:
+                                    keep_attrs['colspan'] = tag.attrs['colspan']
+                                if 'rowspan' in tag.attrs:
+                                    keep_attrs['rowspan'] = tag.attrs['rowspan']
+                                tag.attrs = keep_attrs
+                            raw_table_html = str(tbl_copy)
 
                         results_data.append({
                             "Seat No": seat_no,
@@ -838,6 +879,15 @@ if uploaded_files:
                             </div>
                         </div>
 
+                        <!-- VIEW MODE SWITCHER (STRUCTURED vs OFFICIAL MKBU TABLE) -->
+                        <div id="msModeBar" class="hidden flex items-center justify-between gap-2 mb-3">
+                            <span class="text-[10px] font-bold uppercase tracking-wider text-slate-400">Marksheet View</span>
+                            <div class="inline-flex rounded-lg border border-slate-200 p-0.5 bg-slate-50">
+                                <button id="msBtnStructured" onclick="setMarksheetMode('structured')" class="px-2.5 py-1 rounded-md text-[10px] font-bold transition">Structured</button>
+                                <button id="msBtnOfficial" onclick="setMarksheetMode('official')" class="px-2.5 py-1 rounded-md text-[10px] font-bold transition">Official Table</button>
+                            </div>
+                        </div>
+
                         <!-- STRUCTURED SUBJECT TABLE CONTAINER -->
                         <div id="msStructuredWrap" class="border border-slate-200 rounded-xl overflow-x-auto">
                             <table class="w-full text-left border-collapse">
@@ -934,13 +984,14 @@ if uploaded_files:
                     document.getElementById('msMarks').textContent = stuHasSgpa ? `${{stu.marks}} (${{stu.perc}})` : stu.marks;
                     document.getElementById('msStatus').innerHTML = statusPill(stu.status);
 
-                    const structWrap = document.getElementById('msStructuredWrap');
-                    const fallWrap = document.getElementById('msFallbackWrap');
                     const body = document.getElementById('msBody');
+                    const fallWrap = document.getElementById('msFallbackWrap');
+                    const modeBar = document.getElementById('msModeBar');
 
-                    if (stu.subjects && stu.subjects.length > 0) {{
-                        structWrap.classList.remove('hidden');
-                        fallWrap.classList.add('hidden');
+                    const hasStructured = stu.subjects && stu.subjects.length > 0;
+                    const hasOfficial = Boolean(stu.raw_html && stu.raw_html.trim().length > 0);
+
+                    if (hasStructured) {{
                         const showGpCp = stu.subjects.some(s => s.gp !== '-' || s.cp !== '-');
                         document.getElementById('msGpHead').style.display = showGpCp ? '' : 'none';
                         document.getElementById('msCpHead').style.display = showGpCp ? '' : 'none';
@@ -954,17 +1005,55 @@ if uploaded_files:
                                 <td class="p-2.5 text-center font-bold whitespace-nowrap">${{s.grade}}</td>
                                 ${{showGpCp ? `<td class="p-2.5 text-center font-mono-num text-slate-600 whitespace-nowrap">${{s.gp}}</td><td class="p-2.5 text-center font-mono-num text-slate-600 whitespace-nowrap">${{s.cp}}</td>` : ''}}
                             </tr>`).join('');
-                    }} else if (stu.raw_html) {{
-                        structWrap.classList.add('hidden');
-                        fallWrap.classList.remove('hidden');
-                        fallWrap.innerHTML = stu.raw_html;
                     }} else {{
-                        structWrap.classList.remove('hidden');
-                        fallWrap.classList.add('hidden');
                         body.innerHTML = `<tr><td colspan="7" class="p-6 text-center text-xs text-slate-400">Detailed subject breakdown was not returned by MKBU for this seat number.</td></tr>`;
                     }}
 
+                    if (hasOfficial) {{
+                        fallWrap.innerHTML = stu.raw_html;
+                    }} else {{
+                        fallWrap.innerHTML = `<div class="p-4 text-center text-xs text-slate-400">Official table not available.</div>`;
+                    }}
+
+                    // Show mode switcher when both views exist
+                    if (hasStructured && hasOfficial) {{
+                        modeBar.classList.remove('hidden');
+                    }} else {{
+                        modeBar.classList.add('hidden');
+                    }}
+
+                    // For percentage/CBCS students, default to Official Table if structured marks look incomplete; otherwise Structured
+                    const structuredLooksValid = hasStructured && stu.subjects.some(s => s.obtained > 0 || s.max > 0);
+                    if (!stuHasSgpa && hasOfficial && !structuredLooksValid) {{
+                        setMarksheetMode('official');
+                    }} else if (hasStructured) {{
+                        setMarksheetMode('structured');
+                    }} else if (hasOfficial) {{
+                        setMarksheetMode('official');
+                    }} else {{
+                        setMarksheetMode('structured');
+                    }}
+
                     document.getElementById('marksheetModal').classList.remove('hidden');
+                }}
+
+                function setMarksheetMode(mode) {{
+                    const structWrap = document.getElementById('msStructuredWrap');
+                    const fallWrap = document.getElementById('msFallbackWrap');
+                    const btnS = document.getElementById('msBtnStructured');
+                    const btnO = document.getElementById('msBtnOfficial');
+
+                    if (mode === 'official') {{
+                        structWrap.classList.add('hidden');
+                        fallWrap.classList.remove('hidden');
+                        btnO.className = 'px-2.5 py-1 rounded-md text-[10px] font-bold bg-slate-900 text-white transition';
+                        btnS.className = 'px-2.5 py-1 rounded-md text-[10px] font-bold text-slate-600 hover:text-slate-900 transition';
+                    }} else {{
+                        structWrap.classList.remove('hidden');
+                        fallWrap.classList.add('hidden');
+                        btnS.className = 'px-2.5 py-1 rounded-md text-[10px] font-bold bg-slate-900 text-white transition';
+                        btnO.className = 'px-2.5 py-1 rounded-md text-[10px] font-bold text-slate-600 hover:text-slate-900 transition';
+                    }}
                 }}
 
                 function closeMarksheet() {{
@@ -987,17 +1076,40 @@ if uploaded_files:
                     doc.text(`Seat No: ${{stu.seat}}   |   Branch: ${{stu.dept}}   |   Overall Rank: #${{stu.rank}}`, 10, 28);
                     doc.text(`Marks: ${{stu.marks}}   |   Percentage: ${{stu.perc}}   |   SGPA: ${{stu.sgpa}}   |   Result: ${{stu.status}}`, 10, 33);
 
-                    if (stu.subjects && stu.subjects.length > 0) {{
+                    const officialVisible = !document.getElementById('msFallbackWrap').classList.contains('hidden');
+                    const officialTableEl = document.querySelector('#msFallbackWrap table');
+
+                    if (officialVisible && officialTableEl) {{
+                        doc.autoTable({{
+                            html: officialTableEl,
+                            startY: 39,
+                            margin: {{ top: 15, bottom: 20, left: 10, right: 10 }},
+                            theme: 'grid',
+                            headStyles: {{ fillColor: [15, 23, 42], fontSize: 7 }},
+                            styles: {{ fontSize: 7, cellPadding: 2, overflow: 'linebreak' }}
+                        }});
+                    }} else if (stu.subjects && stu.subjects.length > 0) {{
+                        const showGpCp = stu.subjects.some(s => s.gp !== '-' || s.cp !== '-');
                         doc.autoTable({{
                             startY: 39,
                             margin: {{ top: 15, bottom: 20, left: 10, right: 10 }},
-                            head: [['CODE', 'SUBJECT', 'MARKS', '%', 'GRADE', 'GP', 'CP']],
-                            body: stu.subjects.map(s => [
-                                s.code, (s.type ? `[${{s.type}}] ` : '') + s.name, s.marks, s.pct > 0 ? s.pct + '%' : '-', s.grade, String(s.gp), String(s.cp)
-                            ]),
+                            head: [showGpCp ? ['CODE', 'SUBJECT', 'MARKS', '%', 'GRADE', 'GP', 'CP'] : ['CODE', 'SUBJECT', 'MARKS', '%', 'STATUS/GRADE']],
+                            body: stu.subjects.map(s => showGpCp
+                                ? [s.code, (s.type ? `[${{s.type}}] ` : '') + s.name, s.marks, s.pct > 0 ? s.pct + '%' : '-', s.grade, String(s.gp), String(s.cp)]
+                                : [s.code, (s.type ? `[${{s.type}}] ` : '') + s.name, s.marks, s.pct > 0 ? s.pct + '%' : '-', s.grade]
+                            ),
                             theme: 'grid',
                             headStyles: {{ fillColor: [15, 23, 42], fontSize: 7.5 }},
                             styles: {{ fontSize: 7.5, cellPadding: 2.2, overflow: 'linebreak' }}
+                        }});
+                    }} else if (officialTableEl) {{
+                        doc.autoTable({{
+                            html: officialTableEl,
+                            startY: 39,
+                            margin: {{ top: 15, bottom: 20, left: 10, right: 10 }},
+                            theme: 'grid',
+                            headStyles: {{ fillColor: [15, 23, 42], fontSize: 7 }},
+                            styles: {{ fontSize: 7, cellPadding: 2, overflow: 'linebreak' }}
                         }});
                     }}
                     decoratePages(doc);
