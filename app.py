@@ -50,55 +50,82 @@ if uploaded_files:
         
         # 1. READ PDFs AND EXTRACT SEAT NOS & SIDs
         with st.spinner("Extracting Data from PDFs..."):
+            def detect_branch_label(text_chunk):
+                t = text_chunk.lower()
+                if "inorganic" in t: return "Inorganic"
+                if "organic" in t: return "Organic"
+                if "analytical" in t: return "Analytical"
+                if "physical" in t: return "Physical"
+                if "biochemistry" in t: return "Biochemistry"
+                if "microbiology" in t: return "Microbiology"
+                if "biotechnology" in t: return "Biotechnology"
+                if "botany" in t: return "Botany"
+                if "zoology" in t: return "Zoology"
+                if "chemistry" in t: return "Chemistry"
+                if "physics" in t: return "Physics"
+                if "math" in t: return "Mathematics"
+                if "b.com" in t: return "B.Com"
+                if "m.com" in t: return "M.Com"
+                if "b.a" in t: return "B.A"
+                if "m.a" in t: return "M.A"
+                if "b.sc" in t: return "B.Sc"
+                return None
+
             for file in uploaded_files:
                 pdf_reader = PyPDF2.PdfReader(file)
                 full_text = ""
                 for page in pdf_reader.pages:
-                    full_text += (page.extract_text() or "") + " "
+                    full_text += (page.extract_text() or "") + "\n"
 
-                # Dynamic Course / Branch / Stream Name Detection from Filename + PDF Header
+                # Fallback course from filename / PDF header
                 f_low = file.name.lower()
-                header_sample = full_text[:1200].lower()
-                combined_hint = f"{f_low} {header_sample}"
-                course = "General"
-
-                if "inorganic" in combined_hint: course = "Inorganic"
-                elif "organic" in combined_hint: course = "Organic"
-                elif "analytical" in combined_hint: course = "Analytical"
-                elif "physical" in combined_hint: course = "Physical"
-                elif "biochemistry" in combined_hint: course = "Biochemistry"
-                elif "microbiology" in combined_hint: course = "Microbiology"
-                elif "biotechnology" in combined_hint: course = "Biotechnology"
-                elif "botany" in combined_hint: course = "Botany"
-                elif "zoology" in combined_hint: course = "Zoology"
-                elif "chemistry" in combined_hint: course = "Chemistry"
-                elif "physics" in combined_hint: course = "Physics"
-                elif "math" in combined_hint: course = "Mathematics"
-                elif "b.com" in f_low: course = "B.Com"
-                elif "b.a" in f_low: course = "B.A"
-                elif "b.sc" in f_low: course = "B.Sc"
-                else:
+                default_course = detect_branch_label(f_low) or detect_branch_label(full_text[:1000])
+                if not default_course:
                     clean_name = re.sub(r'[^a-zA-Z\s]', '', file.name.replace('.pdf', ''))
                     words = clean_name.split()
-                    if words:
-                        course = words[0].capitalize()
+                    default_course = words[0].capitalize() if words else "General"
 
-                # --- SUPER SMART EXTRACTION LOGIC ---
-                clean_text = re.sub(r'\s+', ' ', full_text)
-                
+                # --- NASA-LEVEL INLINE SECTION TRACKING EXTRACTION ---
+                # Tracks subject headers like "22887-Physical Chemistry-III" so a single PDF
+                # with multiple branches assigns each student to their EXACT branch!
+                current_branch = default_course
+                clean_lines = [ln.strip() for ln in full_text.splitlines() if ln.strip()]
+                branch_by_pos = []
+
+                joined_stream = ""
+                for ln in clean_lines:
+                    # Detect inline subject-header block (e.g., 22881-Organic..., 22887-Physical..., 22893-Analytical...)
+                    if re.search(r'\b\d{5}\s*-\s*[A-Za-z]', ln):
+                        detected = detect_branch_label(ln)
+                        if detected:
+                            current_branch = detected
+                    branch_by_pos.append((len(joined_stream), current_branch))
+                    joined_stream += ln + " "
+
+                clean_text = re.sub(r'\s+', ' ', joined_stream)
                 sid_matches = list(re.finditer(r'(?<!\d)\d{10,14}(?!\d)', clean_text))
                 seat_matches = list(re.finditer(r'(?<!\d)\d{6,8}(?!\d)', clean_text))
-                
-                # SEQUENTIAL PAIRING LOGIC
-                sids = [m.group() for m in sorted(sid_matches, key=lambda x: x.start())]
-                seats = [m.group() for m in sorted(seat_matches, key=lambda x: x.start())]
-                
-                min_len = min(len(sids), len(seats))
+
+                # SEQUENTIAL PAIRING LOGIC WITH EXACT BRANCH MAPPING
+                sorted_sids = sorted(sid_matches, key=lambda x: x.start())
+                sorted_seats = sorted(seat_matches, key=lambda x: x.start())
+
+                min_len = min(len(sorted_sids), len(sorted_seats))
                 for i in range(min_len):
-                    sid = sids[i]
-                    seat = seats[i]
+                    sid = sorted_sids[i].group()
+                    seat = sorted_seats[i].group()
+                    seat_pos = sorted_seats[i].start()
+
+                    # Find the active branch at this student's position in the PDF
+                    stu_branch = default_course
+                    for pos, b_name in branch_by_pos:
+                        if pos <= seat_pos:
+                            stu_branch = b_name
+                        else:
+                            break
+
                     if not any(s['sid'] == sid for s in extracted_students):
-                        extracted_students.append({"seat": seat, "sid": sid, "course": course})
+                        extracted_students.append({"seat": seat, "sid": sid, "course": stu_branch})
 
         total_students = len(extracted_students)
         
@@ -311,6 +338,14 @@ if uploaded_files:
                             percentage_str = "N/A"
                             marks_string = "N/A"
 
+                        # Capture clean university HTML table as fallback for CBCS/percentage View modal
+                        raw_table_html = ""
+                        if not subjects_list:
+                            result_tables = soup.find_all('table')
+                            best_tbl = max(result_tables, key=lambda t: len(t.get_text(" ", strip=True)), default=None)
+                            if best_tbl:
+                                raw_table_html = str(best_tbl)
+
                         results_data.append({
                             "Seat No": seat_no,
                             "Course": course,
@@ -325,7 +360,8 @@ if uploaded_files:
                             "Credit": total_credit,
                             "CP": total_cp,
                             "Status": result_status,
-                            "Subjects": subjects_list
+                            "Subjects": subjects_list,
+                            "RawHTML": raw_table_html
                         })
                     else:
                         err_reason = f"HTTP {response.status_code}" if response else "Timeout/Blocked"
@@ -375,7 +411,8 @@ if uploaded_files:
                 "perc_num": float(row["Percentage"]),
                 "marks": str(row["Marks"]),
                 "perc": str(row["Percentage Str"]),
-                "subjects": row["Subjects"] if isinstance(row["Subjects"], list) else []
+                "subjects": row["Subjects"] if isinstance(row["Subjects"], list) else [],
+                "raw_html": str(row.get("RawHTML", ""))
             }
             overall_payload.append(entry)
 
@@ -648,6 +685,8 @@ if uploaded_files:
                                 <td class="p-2.5 text-center font-mono-num text-slate-600 whitespace-nowrap">${{s.gp}}</td>
                                 <td class="p-2.5 text-center font-mono-num text-slate-600 whitespace-nowrap">${{s.cp}}</td>
                             </tr>`).join('');
+                    }} else if (stu.raw_html) {{
+                        body.innerHTML = `<tr><td colspan="7" class="p-3 overflow-x-auto text-[10px] [&_table]:w-full [&_table]:border-collapse [&_td]:border [&_td]:border-slate-200 [&_td]:p-1.5 [&_th]:border [&_th]:border-slate-200 [&_th]:p-1.5 [&_th]:bg-slate-50">${{stu.raw_html}}</td></tr>`;
                     }} else {{
                         body.innerHTML = `<tr><td colspan="7" class="p-6 text-center text-xs text-slate-400">Detailed subject breakdown not available for this marksheet.</td></tr>`;
                     }}
